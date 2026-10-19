@@ -1,0 +1,194 @@
+/* Toast notifications
+   Flat, pastel style — solid tinted background per tone, no accent bar,
+   no icon circle. Uses the app's existing design tokens where available,
+   with safe fallbacks so this drops in cleanly even if a token isn't
+   defined. */
+
+.toast-stack {
+  position: fixed;
+  top: var(--space-5, 20px);
+  right: var(--space-5, 20px);
+  z-index: 1080;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  padding: var(--space-4, 14px) var(--space-4, 16px);
+  background: var(--toast-bg);
+  border: 1px solid var(--toast-border);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  pointer-events: auto;
+  animation: toast-in 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toast--leaving {
+  animation: toast-out 220ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+/* Tone palettes — flat pastel background + matching border + matching
+   icon/text accent color, no left bar, no icon-circle chip. */
+.toast.tone-info {
+  --toast-bg: #eaf3fc;
+  --toast-border: #cfe3f7;
+  --toast-accent: #2f6fad;
+}
+.toast.tone-warning {
+  --toast-bg: #fbf6df;
+  --toast-border: #f0e6b8;
+  --toast-accent: #a3831f;
+}
+.toast.tone-danger {
+  --toast-bg: #f9e3e2;
+  --toast-border: #f0cccb;
+  --toast-accent: #c0392b;
+}
+.toast.tone-success {
+  --toast-bg: #e2f2e3;
+  --toast-border: #c8e6cb;
+  --toast-accent: #3d8b40;
+}
+
+.toast__icon-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  background: transparent;
+}
+
+.toast__icon {
+  font-size: 17px;
+  color: var(--toast-accent);
+}
+
+.toast__body {
+  min-width: 0;
+}
+
+.toast__title {
+  display: inline;
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--toast-accent);
+}
+
+.toast__title::after {
+  content: ":";
+}
+
+.toast__desc {
+  display: inline;
+  margin-left: 4px;
+  font-size: 0.88rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--toast-accent);
+  opacity: 0.9;
+}
+
+/* If a toast has no description, drop the trailing colon so a bare
+   title doesn't render as "Saved:" */
+.toast__title:last-child::after {
+  content: "";
+}
+
+.toast__close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  color: var(--toast-accent);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.toast__close:hover {
+  opacity: 1;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.toast__close i {
+  font-size: 12px;
+}
+
+.toast__progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: var(--toast-accent);
+  opacity: 0.25;
+  transform-origin: left;
+  animation-name: toast-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes toast-out {
+  from {
+    opacity: 1;
+    max-height: 200px;
+    margin-bottom: 0;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    max-height: 0;
+    margin-bottom: -12px;
+    transform: translateX(8px) scale(0.98);
+  }
+}
+
+@keyframes toast-progress {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  .toast--leaving,
+  .toast__progress {
+    animation: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .toast-stack {
+    top: var(--space-3, 12px);
+    right: var(--space-3, 12px);
+    left: var(--space-3, 12px);
+    width: auto;
+  }
+}

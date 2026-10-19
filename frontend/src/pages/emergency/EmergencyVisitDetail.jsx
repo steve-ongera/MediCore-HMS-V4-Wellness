@@ -1,0 +1,1716 @@
+import { useEffect, useState } from "react";
+import { useParams, useNavigate } from "react-router-dom";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import {
+  getEmergencyVisit,
+  getEmergencyBilling,
+  saveTriageVitals,
+  createEmergencyNote,
+  getEmergencyProcedureCatalog,
+  orderEmergencyProcedure,
+  completeEmergencyProcedure,
+  getMedicines,
+  createEmergencyMedicationOrder,
+  recordEmergencyMedicationAdministration,
+  dischargeHome,
+  transferToAdmission,
+  emergencyLama,
+  emergencyDeceased,
+  getAvailableBeds,
+  getWards,
+  getUsers,
+  addEmergencyCharge,
+} from "../../services/api";
+import { formatCurrency, formatDateTime } from "../../utils/formatters";
+import medicoreLogo from "../../assets/logo.png";
+import { toast } from "../../context/ToastContext.jsx";
+
+// ---------------------------------------------------------------------------
+// Flash messages (replaces the old inline red error card)
+// ---------------------------------------------------------------------------
+const flashSuccess = (msg) => toast.success(msg);
+const flashError = (msg) =>
+  typeof toast.error === "function" ? toast.error(msg || "Something went wrong") : window.alert(msg);
+
+const TRIAGE_META = {
+  1: { label: "Resuscitation", badge: "badge-danger" },
+  2: { label: "Emergent", badge: "badge-warning" },
+  3: { label: "Urgent", badge: "badge-primary" },
+  4: { label: "Less Urgent", badge: "badge-info" },
+  5: { label: "Non-Urgent", badge: "badge-neutral" },
+};
+
+// ---------------------------------------------------------------------------
+// REPORT PDF — EDIT THESE: clinic details shown on the report header/footer
+// (keep identical to the Admission report / receipt so all PDFs are uniform)
+// ---------------------------------------------------------------------------
+const CLINIC = {
+  name: "WELLNESS MEDICAL CLINIC",
+  addressLine1: "P.O BOX 00000-80100, MOMBASA",
+  addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke",
+  motto: "YOUR HEALTH, OUR PRIORITY", // "" to hide
+  footerName: "Wellness Medical Clinic",
+  poweredBy: "Powered by Medicore (www.medicore.com)", // "" to hide
+};
+
+const RC_NAVY = [31, 56, 100];
+const RC_GREY = [242, 242, 242];
+const RC_BORDER = [166, 166, 166];
+const RC_BLACK = [0, 0, 0];
+
+// Loads an image URL as a base64 PNG data URL (null if it fails)
+const getImageBase64 = (url) =>
+  new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = "Anonymous";
+    img.src = url;
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      try {
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+  });
+
+const EMPTY_VITALS = {
+  weight_kg: "",
+  temperature_c: "",
+  pulse_bpm: "",
+  respiratory_rate: "",
+  bp_systolic: "",
+  bp_diastolic: "",
+  oxygen_saturation: "",
+  gcs_score: "",
+  pain_score: "",
+};
+
+export default function EmergencyVisitDetail() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+
+  const [ed, setEd] = useState(null);
+  const [billing, setBilling] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [activeTab, setActiveTab] = useState("vitals");
+
+  const [vitals, setVitals] = useState(EMPTY_VITALS);
+  const [noteText, setNoteText] = useState("");
+
+  const [procedureCatalog, setProcedureCatalog] = useState([]);
+  const [selectedProcedure, setSelectedProcedure] = useState("");
+  const [procedureNotes, setProcedureNotes] = useState("");
+
+  const [medicines, setMedicines] = useState([]);
+  const [medicinesLoading, setMedicinesLoading] = useState(true);
+  const [medSearch, setMedSearch] = useState("");
+  const [medOrder, setMedOrder] = useState({ medicine: "", dosage: "", route: "IV", quantity: 1 });
+
+  const [chargeForm, setChargeForm] = useState({ description: "", amount: "" });
+
+  const [dispositionNotes, setDispositionNotes] = useState("");
+
+  const [wards, setWards] = useState([]);
+  const [doctors, setDoctors] = useState([]);
+  const [transferWard, setTransferWard] = useState("");
+  const [transferBeds, setTransferBeds] = useState([]);
+  const [transferForm, setTransferForm] = useState({
+    bed: "",
+    admitting_doctor: "",
+    admission_diagnosis: "",
+  });
+
+  useEffect(() => {
+    load();
+    loadBilling();
+    loadProcedureCatalog();
+    loadMedicines();
+    loadWards();
+    loadDoctors();
+  }, [id]);
+
+  // `silent` reloads refresh the data in place without swapping the whole
+  // page for the full-screen spinner — so the active tab and anything typed
+  // into other forms stay put after every action.
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const data = await getEmergencyVisit(id);
+      setEd(data);
+    } catch (err) {
+      flashError(err.message);
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await Promise.all([load(true), loadBilling()]);
+    setRefreshing(false);
+    flashSuccess("Visit refreshed");
+  };
+
+  const loadBilling = async () => {
+    try {
+      const data = await getEmergencyBilling(id);
+      setBilling(data);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const loadProcedureCatalog = async () => {
+    try {
+      const data = await getEmergencyProcedureCatalog();
+      setProcedureCatalog(data.results ?? data);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  // The medicines endpoint is paginated, so a single call only returns the
+  // first page. Walk every page until the whole catalogue is loaded, so the
+  // picker always has every medicine (1,000 or 2,000+ is fine).
+  const loadMedicines = async () => {
+    setMedicinesLoading(true);
+    try {
+      const byId = new Map();
+      let page = 1;
+      // hard cap guards against a misbehaving API looping forever
+      while (page <= 500) {
+        const data = await getMedicines({ page, page_size: 500 });
+        const batch = data.results ?? data;
+        batch.forEach((m) => byId.set(m.id, m));
+        if (!data.results || !data.next) break;
+        page += 1;
+      }
+      const all = Array.from(byId.values()).sort((a, b) =>
+        (a.name || "").localeCompare(b.name || "")
+      );
+      setMedicines(all);
+    } catch (err) {
+      flashError(err.message);
+    } finally {
+      setMedicinesLoading(false);
+    }
+  };
+
+  const loadWards = async () => {
+    try {
+      const data = await getWards();
+      setWards(data.results ?? data);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const loadDoctors = async () => {
+    try {
+      const data = await getUsers({ role: "DOCTOR" });
+      setDoctors(data.results ?? data);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const loadTransferBeds = async (wardId) => {
+    try {
+      const data = await getAvailableBeds(wardId);
+      setTransferBeds(data);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleVitalsChange = (f) => (e) => setVitals((p) => ({ ...p, [f]: e.target.value }));
+  const submitVitals = async (e) => {
+    e.preventDefault();
+    try {
+      await saveTriageVitals({ emergency_visit: id, ...vitals });
+      setVitals(EMPTY_VITALS);
+      flashSuccess("Vitals saved");
+      load(true);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const submitNote = async (e) => {
+    e.preventDefault();
+    try {
+      await createEmergencyNote({ emergency_visit: id, note: noteText });
+      setNoteText("");
+      flashSuccess("Note added");
+      load(true);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const submitProcedure = async (e) => {
+    e.preventDefault();
+    try {
+      await orderEmergencyProcedure(id, { procedure: selectedProcedure, notes: procedureNotes });
+      setSelectedProcedure("");
+      setProcedureNotes("");
+      flashSuccess("Procedure ordered and added to the bill");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleCompleteProcedure = async (procId) => {
+    try {
+      await completeEmergencyProcedure(procId);
+      flashSuccess("Procedure marked complete");
+      load(true);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleMedOrderChange = (f) => (e) => setMedOrder((p) => ({ ...p, [f]: e.target.value }));
+  const submitMedOrder = async (e) => {
+    e.preventDefault();
+    try {
+      await createEmergencyMedicationOrder({
+        emergency_visit: id,
+        ...medOrder,
+        quantity: Number(medOrder.quantity) || 1,
+      });
+      setMedOrder({ medicine: "", dosage: "", route: "IV", quantity: 1 });
+      setMedSearch("");
+      flashSuccess("Medication ordered");
+      load(true);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleAdministerMed = async (orderId) => {
+    try {
+      await recordEmergencyMedicationAdministration({ medication_order: orderId, status: "GIVEN" });
+      flashSuccess("Dose recorded and added to the bill");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleChargeChange = (f) => (e) => setChargeForm((p) => ({ ...p, [f]: e.target.value }));
+  const submitCharge = async (e) => {
+    e.preventDefault();
+    try {
+      await addEmergencyCharge(id, { description: chargeForm.description, amount: parseFloat(chargeForm.amount) });
+      setChargeForm({ description: "", amount: "" });
+      flashSuccess("Charge added to the bill");
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleDischargeHome = async (e) => {
+    e.preventDefault();
+    try {
+      await dischargeHome(id, { disposition_notes: dispositionNotes });
+      flashSuccess("Patient discharged home");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleLama = async (e) => {
+    e.preventDefault();
+    try {
+      await emergencyLama(id, { disposition_notes: dispositionNotes });
+      flashSuccess("Recorded: left against medical advice");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleDeceased = async (e) => {
+    e.preventDefault();
+    try {
+      await emergencyDeceased(id, { disposition_notes: dispositionNotes });
+      flashSuccess("Patient recorded as deceased");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleTransferWardChange = (e) => {
+    setTransferWard(e.target.value);
+    setTransferForm((p) => ({ ...p, bed: "" }));
+    if (e.target.value) loadTransferBeds(e.target.value);
+  };
+
+  const handleTransferFormChange = (f) => (e) => setTransferForm((p) => ({ ...p, [f]: e.target.value }));
+
+  const submitTransfer = async (e) => {
+    e.preventDefault();
+    try {
+      const admission = await transferToAdmission(id, {
+        bed: transferForm.bed,
+        admitting_doctor: transferForm.admitting_doctor,
+        admission_diagnosis: transferForm.admission_diagnosis,
+        disposition_notes: dispositionNotes,
+      });
+      flashSuccess("Patient transferred to admission");
+      navigate(`/inpatient/admissions/${admission.admission ? admission.admission : ""}`);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const goToBillingPayment = () => {
+    const unpaidInvoice = billing?.invoices?.find((inv) => Number(inv.balance) > 0);
+    if (unpaidInvoice) navigate(`/billing/payments?invoice=${unpaidInvoice.id}`);
+    else navigate("/billing/payments");
+  };
+
+  // Payment is NOT required to receive any service or to be discharged. An
+  // unpaid balance simply stays on the patient's account (shown below) and is
+  // settled later — in full, in installments, or with a discount/waiver — via
+  // Bulk Payment.
+  const hasOutstandingBalance = Number(billing?.balance || 0) > 0;
+
+  const getStatusLabel = (status) => {
+    const labelMap = {
+      IN_ED: "In ED",
+      ADMITTED: "Admitted",
+      DISCHARGED: "Discharged",
+      TRANSFERRED_OUT: "Transferred Out",
+      LAMA: "Left Against Medical Advice",
+      DECEASED: "Deceased",
+    };
+    return labelMap[status] || status;
+  };
+
+  /**
+   * Generates the Emergency Visit Report PDF in the clinic format (same look as
+   * the receipt and the Admission report): header, title, info grid,
+   * tabulated sections, stamp + signatures, and a footer on every page.
+   */
+  const generateEmergencyReportPdf = async (visit, billingData) => {
+    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const marginX = 12;
+    const year = new Date().getFullYear();
+    const footerLineY = pageHeight - 15;
+    const contentWidth = pageWidth - marginX * 2;
+
+    const base64Logo = await getImageBase64(medicoreLogo);
+    const triage = TRIAGE_META[visit.triage_level] || { label: "—" };
+
+    // --- Header: logo left, clinic details centred ---
+    if (base64Logo) {
+      try {
+        const props = doc.getImageProperties(base64Logo);
+        const ratio = props.width / props.height || 1;
+        const maxH = 14;
+        const maxW = 30;
+        let drawW = maxH * ratio;
+        let drawH = maxH;
+        if (drawW > maxW) {
+          drawW = maxW;
+          drawH = drawW / ratio;
+        }
+        doc.addImage(base64Logo, "PNG", marginX, 6 + (maxH - drawH) / 2, drawW, drawH);
+      } catch (e) {
+        console.warn("Could not render logo in PDF:", e);
+      }
+    }
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(15);
+    doc.setTextColor(...RC_NAVY);
+    doc.text(CLINIC.name, pageWidth / 2, 12, { align: "center" });
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(...RC_BLACK);
+    doc.text(CLINIC.addressLine1, pageWidth / 2, 16.5, { align: "center" });
+    doc.text(CLINIC.addressLine2, pageWidth / 2, 19.5, { align: "center" });
+
+    if (CLINIC.motto) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(7);
+      doc.setTextColor(110, 110, 110);
+      doc.text(CLINIC.motto, pageWidth / 2, 22.8, { align: "center" });
+    }
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6);
+    doc.setTextColor(110, 110, 110);
+    doc.text(`Generated ${formatDateTime(new Date())}`, pageWidth - marginX, 8.5, { align: "right" });
+
+    doc.setDrawColor(...RC_NAVY);
+    doc.setLineWidth(0.6);
+    doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
+
+    // --- Title ---
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
+    doc.setTextColor(...RC_NAVY);
+    doc.text("EMERGENCY VISIT REPORT", pageWidth / 2, 31, { align: "center" });
+
+    // --- Visit no + arrival date ---
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(...RC_BLACK);
+    doc.text(`Visit No: ${visit.visit_number || "N/A"}`, marginX, 36.5);
+    doc.text(
+      `Arrived: ${visit.arrived_at ? formatDateTime(visit.arrived_at) : "N/A"}`,
+      pageWidth - marginX,
+      36.5,
+      { align: "right" }
+    );
+
+    // Shared table styling (same as receipt / admission report)
+    const gridStyles = {
+      font: "helvetica",
+      fontSize: 7.5,
+      cellPadding: 1.3,
+      lineColor: RC_BORDER,
+      lineWidth: 0.2,
+      textColor: RC_BLACK,
+      overflow: "linebreak",
+      valign: "middle",
+    };
+    const labelCol = { fontStyle: "bold", fillColor: RC_GREY, cellWidth: 30 };
+    const pageMargin = { top: 14, left: marginX, right: marginX, bottom: 24 };
+
+    const sectionTitle = (title, y) => {
+      if (y > footerLineY - 30) {
+        doc.addPage();
+        y = 18;
+      }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9);
+      doc.setTextColor(...RC_NAVY);
+      doc.text(title, marginX, y);
+      return y + 2.5;
+    };
+
+    // --- 1. Patient & visit summary ---
+    let y = sectionTitle("1. Patient & Visit Summary", 42);
+    const valueW = (contentWidth - 60) / 2;
+    autoTable(doc, {
+      startY: y,
+      margin: pageMargin,
+      theme: "grid",
+      styles: gridStyles,
+      columnStyles: {
+        0: labelCol,
+        1: { cellWidth: valueW },
+        2: labelCol,
+        3: { cellWidth: valueW },
+      },
+      body: [
+        ["Visit Number", visit.visit_number || "N/A", "Patient Name", visit.patient_name || "N/A"],
+        ["Hospital Number", visit.hospital_number || "N/A", "Status", getStatusLabel(visit.status)],
+        ["Bay", visit.bay_number || "Unassigned", "Arrival Mode", visit.arrival_mode || "N/A"],
+        ["Triage Level", triage.label, "Arrived At", visit.arrived_at ? formatDateTime(visit.arrived_at) : "N/A"],
+        ["Duration in ED", `${(Number(visit.duration_hours) || 0).toFixed(1)} hrs`, "", ""],
+        ["Chief Complaint", { content: visit.chief_complaint || "—", colSpan: 3 }],
+        ["Disposition Notes", { content: visit.disposition_notes || "—", colSpan: 3 }],
+      ],
+    });
+    y = doc.lastAutoTable.finalY + 6;
+
+    // --- 2. Financial & billing summary ---
+    y = sectionTitle("2. Financial & Billing Summary", y);
+    const bw = (contentWidth - 3 * 28) / 3;
+    autoTable(doc, {
+      startY: y,
+      margin: pageMargin,
+      theme: "grid",
+      styles: gridStyles,
+      columnStyles: {
+        0: { ...labelCol, cellWidth: 28 },
+        1: { cellWidth: bw, halign: "right" },
+        2: { ...labelCol, cellWidth: 28 },
+        3: { cellWidth: bw, halign: "right" },
+        4: { ...labelCol, cellWidth: 28 },
+        5: { cellWidth: bw, halign: "right" },
+      },
+      body: [[
+        "Grand Total", formatCurrency(billingData?.grand_total || 0),
+        "Amount Paid", formatCurrency(billingData?.amount_paid || 0),
+        "Balance", formatCurrency(billingData?.balance || 0),
+      ]],
+    });
+    y = doc.lastAutoTable.finalY + 3;
+
+    const invoicesList = billingData?.invoices || [];
+    if (invoicesList.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        margin: pageMargin,
+        head: [["Invoice #", "Description", "Amount", "Balance", "Status"]],
+        body: invoicesList.map((inv) => [
+          inv.invoice_number || "-",
+          inv.description || "-",
+          formatCurrency(inv.amount),
+          formatCurrency(inv.balance),
+          inv.status || "-",
+        ]),
+        theme: "grid",
+        styles: { ...gridStyles, fontSize: 6.8, cellPadding: 1, lineColor: [191, 191, 191] },
+        headStyles: { fillColor: RC_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: RC_NAVY },
+        alternateRowStyles: { fillColor: RC_GREY },
+        columnStyles: {
+          2: { halign: "right" },
+          3: { halign: "right", fontStyle: "bold" },
+        },
+      });
+      y = doc.lastAutoTable.finalY + 6;
+    } else {
+      y += 4;
+    }
+
+    // Reusable table-section renderer for the remaining clinical sections
+    const renderTableSection = (title, head, rows, emptyLabel, columnStyles = {}) => {
+      y = sectionTitle(title, y);
+      if (rows.length > 0) {
+        autoTable(doc, {
+          startY: y,
+          margin: pageMargin,
+          head: [head],
+          body: rows,
+          theme: "grid",
+          styles: { ...gridStyles, fontSize: 6.8, cellPadding: 1, lineColor: [191, 191, 191] },
+          headStyles: { fillColor: RC_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: RC_NAVY },
+          alternateRowStyles: { fillColor: RC_GREY },
+          columnStyles,
+        });
+        y = doc.lastAutoTable.finalY + 6;
+      } else {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(8);
+        doc.setTextColor(110, 110, 110);
+        doc.text(emptyLabel, marginX, y + 3);
+        y += 10;
+      }
+    };
+
+    // --- 3. Triage vitals ---
+    renderTableSection(
+      "3. Triage Vitals",
+      ["Recorded At", "BP (mmHg)", "Temp (°C)", "Pulse (bpm)", "SpO2 (%)", "GCS", "Pain"],
+      (visit.vitals || []).map((v) => [
+        formatDateTime(v.recorded_at),
+        `${v.bp_systolic ?? "—"}/${v.bp_diastolic ?? "—"}`,
+        v.temperature_c ?? "—",
+        v.pulse_bpm ?? "—",
+        v.oxygen_saturation ?? "—",
+        v.gcs_score ?? "—",
+        v.pain_score ?? "—",
+      ]),
+      "No vitals recorded."
+    );
+
+    // --- 4. Clinical notes ---
+    renderTableSection(
+      "4. Clinical Notes",
+      ["Date / Time", "Author", "Note"],
+      (visit.notes || []).map((n) => [formatDateTime(n.created_at), n.author_name || "-", n.note || "-"]),
+      "No notes recorded.",
+      { 2: { cellWidth: 100 } }
+    );
+
+    // --- 5. Ordered procedures ---
+    renderTableSection(
+      "5. Ordered Procedures",
+      ["Procedure", "Notes", "Status"],
+      (visit.procedures || []).map((p) => [p.procedure_name || "-", p.notes || "—", p.status || "-"]),
+      "No procedures recorded."
+    );
+
+    // --- 6. Medication orders ---
+    renderTableSection(
+      "6. Medication Orders",
+      ["Medicine", "Dosage", "Route", "Qty", "Status"],
+      (visit.medication_orders || []).map((m) => [
+        m.medicine_name || "-",
+        m.dosage || "-",
+        m.route || "-",
+        m.quantity ?? "—",
+        m.is_active ? "Active" : "Completed",
+      ]),
+      "No medication orders recorded."
+    );
+
+    // --- Sign-off block: stamp + signatures (kept together) ---
+    const blockHeight = 42;
+    if (y + blockHeight > footerLineY - 2) {
+      doc.addPage();
+      y = 18;
+    }
+    const stampSize = 28;
+    const stampW = 60;
+    doc.setDrawColor(...RC_BLACK);
+    doc.setLineWidth(0.25);
+    doc.rect(marginX, y, stampW, stampSize);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7);
+    doc.setTextColor(...RC_BLACK);
+    doc.text("Official Clinic Stamp", marginX + stampW / 2, y + 5, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6);
+    doc.setTextColor(120, 120, 120);
+    doc.text("(Stamp here)", marginX + stampW / 2, y + stampSize / 2 + 2, { align: "center" });
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.5);
+    doc.setTextColor(110, 110, 110);
+    doc.text(
+      "This report reflects the emergency department record at the time of generation.",
+      pageWidth - marginX,
+      y + 4,
+      { align: "right" }
+    );
+
+    const sigY = y + stampSize + 6;
+    doc.setDrawColor(...RC_BLACK);
+    doc.setLineWidth(0.25);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7);
+    doc.setTextColor(...RC_BLACK);
+    doc.text("Attending Physician / Nurse Signature:", marginX, sigY);
+    doc.line(marginX, sigY + 6, pageWidth / 2 - 3, sigY + 6);
+    doc.text("Date:", pageWidth / 2 + 3, sigY);
+    doc.line(pageWidth / 2 + 3, sigY + 6, pageWidth - marginX, sigY + 6);
+
+    // ---- FOOTER on every page ----
+    const totalPages = doc.internal.getNumberOfPages();
+    for (let p = 1; p <= totalPages; p++) {
+      doc.setPage(p);
+
+      doc.setDrawColor(...RC_BLACK);
+      doc.setLineWidth(0.15);
+      doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6);
+      doc.setTextColor(...RC_BLACK);
+      doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, marginX, footerLineY + 4);
+
+      if (CLINIC.poweredBy) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(5.5);
+        doc.setTextColor(90, 90, 90);
+        doc.text(CLINIC.poweredBy, pageWidth - marginX, footerLineY + 4, { align: "right" });
+      }
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(5.2);
+      doc.setTextColor(90, 90, 90);
+      doc.text("This is an official medical record. Duplication is prohibited.", marginX, footerLineY + 7.5);
+
+      if (totalPages > 1) {
+        doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, footerLineY + 7.5, { align: "right" });
+      }
+    }
+
+    doc.save(`Emergency_Visit_Report_${visit.visit_number}.pdf`);
+  };
+
+  const handleDownloadPdfReport = async () => {
+    if (!ed) return;
+    setGeneratingPdf(true);
+    try {
+      await generateEmergencyReportPdf(ed, billing);
+      flashSuccess("PDF report downloaded");
+    } catch (err) {
+      flashError(err.message || "Failed to generate PDF report.");
+    } finally {
+      setGeneratingPdf(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="loading-screen">
+        <div className="spinner spinner-lg"></div>
+        <span className="loading-screen__label">Loading emergency visit...</span>
+      </div>
+    );
+  }
+
+  // Initial load failed (a flash message already explained why)
+  if (!ed) {
+    return (
+      <div className="card">
+        <div className="card-body text-center" style={{ padding: "var(--space-8, 2rem)" }}>
+          <p className="text-muted">This emergency visit could not be loaded.</p>
+          <div className="flex gap-2" style={{ justifyContent: "center" }}>
+            <button className="btn btn-secondary" onClick={() => navigate("/emergency")}>
+              <i className="bi bi-arrow-left me-1"></i> Back to ED Board
+            </button>
+            <button className="btn btn-primary" onClick={() => load()}>
+              <i className="bi bi-arrow-clockwise me-1"></i> Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isActive = ed.status === "IN_ED";
+
+  // Medicine picker: filter the FULL catalogue by name / generic name. The
+  // currently selected medicine is always kept in the list so the dropdown
+  // never loses its value while the search box is being typed in.
+  const medSearchTerm = medSearch.trim().toLowerCase();
+  let filteredMedicines = medSearchTerm
+    ? medicines.filter(
+        (m) =>
+          (m.name || "").toLowerCase().includes(medSearchTerm) ||
+          (m.generic_name || "").toLowerCase().includes(medSearchTerm)
+      )
+    : medicines;
+  if (medOrder.medicine && !filteredMedicines.some((m) => m.id === medOrder.medicine)) {
+    const selectedMed = medicines.find((m) => m.id === medOrder.medicine);
+    if (selectedMed) filteredMedicines = [selectedMed, ...filteredMedicines];
+  }
+
+  const getStatusBadge = (status) => {
+    const statusMap = {
+      IN_ED: "badge-primary",
+      ADMITTED: "badge-info",
+      DISCHARGED: "badge-success",
+      TRANSFERRED_OUT: "badge-info",
+      LAMA: "badge-warning",
+      DECEASED: "badge-danger",
+    };
+    return statusMap[status] || "badge-neutral";
+  };
+
+  const triage = TRIAGE_META[ed.triage_level] || { label: "—", badge: "badge-neutral" };
+  const durationHours = Number(ed.duration_hours) || 0;
+
+  const vitalsList = ed.vitals || [];
+  const notesList = ed.notes || [];
+  const proceduresList = ed.procedures || [];
+  const medOrdersList = ed.medication_orders || [];
+
+  // ---- Tabs (right-hand 8 columns) ----
+  const tabs = [
+    { key: "vitals", label: "Vitals", icon: "bi-heart-pulse", count: vitalsList.length },
+    { key: "notes", label: "Notes", icon: "bi-file-text", count: notesList.length },
+    { key: "procedures", label: "Procedures", icon: "bi-scissors", count: proceduresList.length },
+    { key: "medications", label: "Medications", icon: "bi-capsule", count: medOrdersList.length },
+    { key: "billing", label: "Billing", icon: "bi-currency-dollar", alert: hasOutstandingBalance },
+    ...(isActive ? [{ key: "disposition", label: "Disposition", icon: "bi-door-open" }] : []),
+  ];
+  // If the visit closes while on the Disposition tab, fall back gracefully.
+  const currentTab = tabs.some((t) => t.key === activeTab) ? activeTab : "vitals";
+
+  return (
+    <>
+      <style>{`
+        .ed-layout {
+          display: grid;
+          grid-template-columns: repeat(12, minmax(0, 1fr));
+          gap: var(--space-6, 1.5rem);
+          align-items: start;
+        }
+        .ed-side { grid-column: span 4; display: flex; flex-direction: column; gap: var(--space-4, 1rem); min-width: 0; }
+        .ed-main { grid-column: span 8; min-width: 0; }
+        .ed-tabs {
+          display: flex;
+          gap: 2px;
+          overflow-x: auto;
+          border-bottom: 1px solid var(--border, #e5e7eb);
+          padding: 0 var(--space-3, 0.75rem);
+        }
+        .ed-tab {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 12px 14px;
+          background: none;
+          border: none;
+          border-bottom: 2px solid transparent;
+          margin-bottom: -1px;
+          color: var(--text-muted, #6b7280);
+          font-size: 0.875rem;
+          font-weight: 500;
+          white-space: nowrap;
+          cursor: pointer;
+        }
+        .ed-tab:hover { color: var(--text, #111827); }
+        .ed-tab.is-active {
+          color: var(--primary, #2563eb);
+          border-bottom-color: var(--primary, #2563eb);
+          font-weight: 600;
+        }
+        .ed-tab__count {
+          min-width: 18px;
+          padding: 0 6px;
+          border-radius: 999px;
+          background: var(--surface-muted, #f3f4f6);
+          font-size: 0.7rem;
+          line-height: 18px;
+          text-align: center;
+        }
+        .ed-tab__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning, #f59e0b); }
+        .ed-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: var(--space-3, 0.75rem);
+          padding: 8px 0;
+          border-bottom: 1px solid var(--border, #e5e7eb);
+          font-size: 0.875rem;
+        }
+        .ed-row:last-child { border-bottom: none; }
+        .ed-row__label { color: var(--text-muted, #6b7280); }
+        .ed-row__value { font-weight: 600; text-align: right; }
+        .ed-scroll { max-height: 360px; overflow-y: auto; }
+        @media (max-width: 992px) {
+          .ed-side, .ed-main { grid-column: span 12; }
+        }
+      `}</style>
+
+      <div className="page-header">
+        <div>
+          <div className="page-eyebrow">Emergency Department</div>
+          <h1 className="page-title">{ed.visit_number}</h1>
+          <p className="page-subtitle">
+            {ed.patient_name} • {ed.hospital_number}
+          </p>
+        </div>
+        <div className="page-header__actions">
+          <button className="btn btn-secondary" onClick={() => navigate("/emergency")}>
+            <i className="bi bi-arrow-left me-1"></i> Back to ED Board
+          </button>
+          <button className="btn btn-primary" onClick={handleDownloadPdfReport} disabled={generatingPdf}>
+            <i className="bi bi-file-earmark-pdf me-1"></i>
+            {generatingPdf ? "Generating..." : "PDF Report"}
+          </button>
+          <button className="btn btn-secondary" onClick={handleRefresh} disabled={refreshing}>
+            <i className="bi bi-arrow-clockwise me-1"></i> {refreshing ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+      </div>
+
+      <div className="ed-layout">
+        {/* =============================================================
+            LEFT — 4 columns: patient summary + billing snapshot
+            ============================================================= */}
+        <aside className="ed-side">
+          <div className="card">
+            <div className="card-body">
+              <div className="patient-header">
+                <div className="avatar avatar-lg">
+                  <i className="bi bi-heart-pulse fs-2xl"></i>
+                </div>
+                <div className="patient-header__meta">
+                  <div className="patient-header__name">{ed.patient_name}</div>
+                  <div className="patient-header__sub">
+                    <span className="patient-header__id">
+                      <i className="bi bi-hash me-1"></i> {ed.hospital_number}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ marginTop: "var(--space-3)" }}>
+                <div className="ed-row">
+                  <span className="ed-row__label">Status</span>
+                  <span className="ed-row__value">
+                    <span className={`badge ${getStatusBadge(ed.status)}`}>
+                      <span className="badge-dot"></span>
+                      {getStatusLabel(ed.status)}
+                    </span>
+                  </span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Triage</span>
+                  <span className="ed-row__value">
+                    <span className={`badge ${triage.badge}`}>
+                      <span className="badge-dot"></span>
+                      {triage.label}
+                    </span>
+                  </span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Bay</span>
+                  <span className="ed-row__value">{ed.bay_number || "—"}</span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Arrival</span>
+                  <span className="ed-row__value">
+                    <span className="tag">{ed.arrival_mode}</span>
+                  </span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Arrived</span>
+                  <span className="ed-row__value">{new Date(ed.arrived_at).toLocaleString()}</span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Time in ED</span>
+                  <span className="ed-row__value">
+                    <i className="bi bi-clock me-1"></i>
+                    {durationHours.toFixed(1)} hrs
+                  </span>
+                </div>
+              </div>
+
+              {ed.chief_complaint && (
+                <div style={{ marginTop: "var(--space-3)" }}>
+                  <div className="text-sm text-muted">Chief Complaint</div>
+                  <div className="diagnosis-chip">
+                    <span className="diagnosis-chip__code">CC</span>
+                    {ed.chief_complaint}
+                  </div>
+                </div>
+              )}
+
+              {ed.disposition_notes && (
+                <div style={{ marginTop: "var(--space-3)" }}>
+                  <div className="text-sm text-muted">Disposition Notes</div>
+                  <div className="text-sm">{ed.disposition_notes}</div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h5 className="card-title">
+                <i className="bi bi-currency-dollar me-1"></i> Bill Summary
+              </h5>
+              {hasOutstandingBalance && (
+                <span className="badge badge-warning">
+                  <span className="badge-dot"></span>
+                  Unpaid
+                </span>
+              )}
+            </div>
+            <div className="card-body">
+              {!billing ? (
+                <div className="text-sm text-muted">Loading billing...</div>
+              ) : (
+                <>
+                  <div className="ed-row">
+                    <span className="ed-row__label">Grand Total</span>
+                    <span className="ed-row__value">{formatCurrency(billing.grand_total)}</span>
+                  </div>
+                  <div className="ed-row">
+                    <span className="ed-row__label">Amount Paid</span>
+                    <span className="ed-row__value">{formatCurrency(billing.amount_paid)}</span>
+                  </div>
+                  <div className="ed-row">
+                    <span className="ed-row__label">Balance</span>
+                    <span className="ed-row__value" style={{ color: hasOutstandingBalance ? "#b45309" : undefined }}>
+                      {formatCurrency(billing.balance)}
+                    </span>
+                  </div>
+                  <div className="flex gap-2 flex-wrap" style={{ marginTop: "var(--space-3)" }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setActiveTab("billing")}
+                    >
+                      <i className="bi bi-receipt me-1"></i> View Invoices
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => navigate("/billing/bulk-payment")}
+                      disabled={!hasOutstandingBalance}
+                    >
+                      <i className="bi bi-cash-stack me-1"></i> Bulk Payment
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </aside>
+
+        {/* =============================================================
+            RIGHT — 8 columns: tabbed workspace
+            ============================================================= */}
+        <section className="ed-main">
+          <div className="card">
+            <div className="ed-tabs" role="tablist">
+              {tabs.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={currentTab === t.key}
+                  className={`ed-tab ${currentTab === t.key ? "is-active" : ""}`}
+                  onClick={() => setActiveTab(t.key)}
+                >
+                  <i className={`bi ${t.icon}`}></i>
+                  {t.label}
+                  {typeof t.count === "number" && t.count > 0 && <span className="ed-tab__count">{t.count}</span>}
+                  {t.alert && <span className="ed-tab__dot" title="Unpaid balance"></span>}
+                </button>
+              ))}
+            </div>
+
+            <div className="card-body">
+              {/* ------------------------- VITALS ------------------------- */}
+              {currentTab === "vitals" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={submitVitals} style={{ marginBottom: "var(--space-4)" }}>
+                      <div className="vitals-grid">
+                        <div className="field">
+                          <label className="field-label">Weight (kg)</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Weight"
+                            value={vitals.weight_kg}
+                            onChange={handleVitalsChange("weight_kg")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Temp (°C)</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Temp"
+                            value={vitals.temperature_c}
+                            onChange={handleVitalsChange("temperature_c")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Pulse (bpm)</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Pulse"
+                            value={vitals.pulse_bpm}
+                            onChange={handleVitalsChange("pulse_bpm")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Resp. Rate</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Resp rate"
+                            value={vitals.respiratory_rate}
+                            onChange={handleVitalsChange("respiratory_rate")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">BP Systolic</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Systolic"
+                            value={vitals.bp_systolic}
+                            onChange={handleVitalsChange("bp_systolic")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">BP Diastolic</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Diastolic"
+                            value={vitals.bp_diastolic}
+                            onChange={handleVitalsChange("bp_diastolic")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">SpO2 (%)</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="SpO2"
+                            value={vitals.oxygen_saturation}
+                            onChange={handleVitalsChange("oxygen_saturation")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">GCS Score</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="GCS"
+                            value={vitals.gcs_score}
+                            onChange={handleVitalsChange("gcs_score")}
+                          />
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Pain Score (0-10)</label>
+                          <input
+                            type="number"
+                            className="input"
+                            placeholder="Pain"
+                            value={vitals.pain_score}
+                            onChange={handleVitalsChange("pain_score")}
+                          />
+                        </div>
+                      </div>
+                      <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+                        <i className="bi bi-floppy me-1"></i> Save Vitals
+                      </button>
+                    </form>
+                  )}
+                  {vitalsList.length === 0 ? (
+                    <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
+                      No vitals recorded
+                    </div>
+                  ) : (
+                    <div className="table-scroll ed-scroll">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Date/Time</th>
+                            <th className="cell-numeric">BP</th>
+                            <th className="cell-numeric">Temp</th>
+                            <th className="cell-numeric">Pulse</th>
+                            <th className="cell-numeric">SpO2</th>
+                            <th className="cell-numeric">GCS</th>
+                            <th className="cell-numeric">Pain</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {vitalsList.map((v) => (
+                            <tr key={v.id}>
+                              <td>{new Date(v.recorded_at).toLocaleString()}</td>
+                              <td className="cell-numeric">
+                                {v.bp_systolic}/{v.bp_diastolic}
+                              </td>
+                              <td className="cell-numeric">{v.temperature_c}°C</td>
+                              <td className="cell-numeric">{v.pulse_bpm}</td>
+                              <td className="cell-numeric">{v.oxygen_saturation}%</td>
+                              <td className="cell-numeric">{v.gcs_score}</td>
+                              <td className="cell-numeric">{v.pain_score}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* -------------------------- NOTES -------------------------- */}
+              {currentTab === "notes" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={submitNote} style={{ marginBottom: "var(--space-4)" }}>
+                      <div className="field">
+                        <textarea
+                          className="textarea"
+                          placeholder="Enter note..."
+                          value={noteText}
+                          onChange={(e) => setNoteText(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+                        <i className="bi bi-plus-circle me-1"></i> Add Note
+                      </button>
+                    </form>
+                  )}
+                  {notesList.length === 0 ? (
+                    <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
+                      No notes recorded
+                    </div>
+                  ) : (
+                    <div className="timeline ed-scroll">
+                      {notesList.map((n) => (
+                        <div key={n.id} className="timeline-item">
+                          <div className="timeline-item__title">{n.note}</div>
+                          <div className="timeline-item__time">
+                            {n.author_name} • {new Date(n.created_at).toLocaleString()}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* ----------------------- PROCEDURES ----------------------- */}
+              {currentTab === "procedures" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={submitProcedure} style={{ marginBottom: "var(--space-4)" }}>
+                      <div className="field-row">
+                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                          <select
+                            className="select"
+                            value={selectedProcedure}
+                            onChange={(e) => setSelectedProcedure(e.target.value)}
+                            required
+                          >
+                            <option value="">Select procedure</option>
+                            {procedureCatalog.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} (KES {p.price})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Notes"
+                            value={procedureNotes}
+                            onChange={(e) => setProcedureNotes(e.target.value)}
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+                            <i className="bi bi-plus-circle me-1"></i> Order
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+                  {proceduresList.length === 0 ? (
+                    <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
+                      No procedures ordered
+                    </div>
+                  ) : (
+                    <div className="rx-list ed-scroll">
+                      {proceduresList.map((p) => (
+                        <div key={p.id} className="rx-item">
+                          <div>
+                            <div className="rx-item__name">{p.procedure_name}</div>
+                            <div className="rx-item__detail">{p.notes || "—"}</div>
+                          </div>
+                          <div className="flex gap-2 align-items-center">
+                            <span
+                              className={`badge ${
+                                p.status === "ORDERED"
+                                  ? "badge-warning"
+                                  : p.status === "IN_PROGRESS"
+                                  ? "badge-info"
+                                  : "badge-success"
+                              }`}
+                            >
+                              <span className="badge-dot"></span>
+                              {p.status}
+                            </span>
+                            {isActive && p.status === "ORDERED" && (
+                              <button
+                                className="btn btn-success btn-sm"
+                                onClick={() => handleCompleteProcedure(p.id)}
+                              >
+                                <i className="bi bi-check me-1"></i> Complete
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* ----------------------- MEDICATIONS ---------------------- */}
+              {currentTab === "medications" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={submitMedOrder} style={{ marginBottom: "var(--space-4)" }}>
+                      <div className="field-row">
+                        <div className="field" style={{ marginBottom: 0, flex: 2 }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder={
+                              medicinesLoading
+                                ? "Loading all medicines..."
+                                : `Search all ${medicines.length} medicines by name...`
+                            }
+                            value={medSearch}
+                            onChange={(e) => setMedSearch(e.target.value)}
+                            style={{ marginBottom: "var(--space-2)" }}
+                          />
+                          <select
+                            className="select"
+                            value={medOrder.medicine}
+                            onChange={handleMedOrderChange("medicine")}
+                            required
+                          >
+                            <option value="">
+                              {medicinesLoading
+                                ? "Loading medicines..."
+                                : `Select medicine (${filteredMedicines.length} shown)`}
+                            </option>
+                            {filteredMedicines.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name}
+                                {m.generic_name ? ` (${m.generic_name})` : ""}
+                                {m.current_stock !== undefined ? ` — stock: ${m.current_stock}` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Dosage"
+                            value={medOrder.dosage}
+                            onChange={handleMedOrderChange("dosage")}
+                            required
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                          <select
+                            className="select"
+                            value={medOrder.route}
+                            onChange={handleMedOrderChange("route")}
+                          >
+                            <option value="IV">IV</option>
+                            <option value="IM">IM</option>
+                            <option value="SC">SC</option>
+                            <option value="ORAL">Oral</option>
+                            <option value="OTHER">Other</option>
+                          </select>
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                          <input
+                            type="number"
+                            className="input"
+                            min="1"
+                            placeholder="Qty"
+                            value={medOrder.quantity}
+                            onChange={handleMedOrderChange("quantity")}
+                            required
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+                            <i className="bi bi-plus-circle me-1"></i> Order
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+                  {medOrdersList.length === 0 ? (
+                    <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
+                      No medication orders
+                    </div>
+                  ) : (
+                    <div className="rx-list ed-scroll">
+                      {medOrdersList.map((m) => (
+                        <div key={m.id} className="rx-item">
+                          <div>
+                            <div className="rx-item__name">{m.medicine_name}</div>
+                            <div className="rx-item__detail">
+                              {m.dosage} • {m.route} • Qty: {m.quantity}
+                            </div>
+                          </div>
+                          <div className="flex gap-2 align-items-center">
+                            <span className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}>
+                              <span className="badge-dot"></span>
+                              {m.is_active ? "Active" : "Complete"}
+                            </span>
+                            {isActive && m.is_active && (
+                              <button
+                                className="btn btn-success btn-sm"
+                                onClick={() => handleAdministerMed(m.id)}
+                              >
+                                <i className="bi bi-check me-1"></i> Give
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* -------------------------- BILLING ------------------------ */}
+              {currentTab === "billing" && (
+                <>
+                  {!billing ? (
+                    <div className="loading-screen" style={{ padding: "var(--space-4)" }}>
+                      <div className="spinner"></div>
+                      <span className="loading-screen__label">Loading billing...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="stat-grid" style={{ marginBottom: "var(--space-4)" }}>
+                        <div className="stat-card">
+                          <div className="stat-card__top">
+                            <span className="stat-card__label">Grand Total</span>
+                            <div className="stat-card__icon tone-info">
+                              <i className="bi bi-receipt"></i>
+                            </div>
+                          </div>
+                          <div className="stat-card__value">{formatCurrency(billing.grand_total)}</div>
+                        </div>
+                        <div className="stat-card">
+                          <div className="stat-card__top">
+                            <span className="stat-card__label">Amount Paid</span>
+                            <div className="stat-card__icon tone-success">
+                              <i className="bi bi-check-circle"></i>
+                            </div>
+                          </div>
+                          <div className="stat-card__value">{formatCurrency(billing.amount_paid)}</div>
+                        </div>
+                        <div className="stat-card">
+                          <div className="stat-card__top">
+                            <span className="stat-card__label">Balance</span>
+                            <div className="stat-card__icon tone-warning">
+                              <i className="bi bi-currency-dollar"></i>
+                            </div>
+                          </div>
+                          <div className="stat-card__value">{formatCurrency(billing.balance)}</div>
+                        </div>
+                      </div>
+
+                      <div className="table-scroll ed-scroll" style={{ marginBottom: "var(--space-4)" }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Invoice #</th>
+                              <th>Description</th>
+                              <th className="cell-numeric">Amount</th>
+                              <th className="cell-numeric">Balance</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(billing.invoices || []).map((inv) => (
+                              <tr key={inv.id}>
+                                <td className="cell-mono">{inv.invoice_number}</td>
+                                <td>{inv.description}</td>
+                                <td className="cell-numeric">{formatCurrency(inv.amount)}</td>
+                                <td className="cell-numeric">{formatCurrency(inv.balance)}</td>
+                                <td>
+                                  <span
+                                    className={`badge ${
+                                      inv.status === "PAID"
+                                        ? "badge-success"
+                                        : inv.status === "PARTIAL"
+                                        ? "badge-warning"
+                                        : "badge-danger"
+                                    }`}
+                                  >
+                                    <span className="badge-dot"></span>
+                                    {inv.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="form-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => navigate("/billing/bulk-payment")}
+                          disabled={Number(billing.balance) <= 0}
+                        >
+                          <i className="bi bi-cash-stack me-1"></i> Bulk Payment / Installments
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={goToBillingPayment}
+                          disabled={Number(billing.balance) <= 0}
+                        >
+                          <i className="bi bi-credit-card me-1"></i> Go to Billing / Take Payment
+                        </button>
+                      </div>
+
+                      {isActive && (
+                        <>
+                          <h6
+                            className="text-sm font-semibold"
+                            style={{ marginTop: "var(--space-4)", marginBottom: "var(--space-2)" }}
+                          >
+                            Add Charge
+                          </h6>
+                          <form onSubmit={submitCharge}>
+                            <div className="field-row">
+                              <div className="field" style={{ marginBottom: 0, flex: 2 }}>
+                                <input
+                                  type="text"
+                                  className="input"
+                                  placeholder="Description"
+                                  value={chargeForm.description}
+                                  onChange={handleChargeChange("description")}
+                                  required
+                                />
+                              </div>
+                              <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                                <input
+                                  type="number"
+                                  className="input"
+                                  placeholder="Amount"
+                                  value={chargeForm.amount}
+                                  onChange={handleChargeChange("amount")}
+                                  required
+                                />
+                              </div>
+                              <div className="field" style={{ marginBottom: 0 }}>
+                                <button
+                                  type="submit"
+                                  className="btn btn-primary"
+                                  style={{ marginTop: "var(--space-3)" }}
+                                >
+                                  <i className="bi bi-plus-circle me-1"></i> Add Charge
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        </>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+
+              {/* ------------------------ DISPOSITION ---------------------- */}
+              {currentTab === "disposition" && isActive && (
+                <>
+                  <div className="field" style={{ marginBottom: "var(--space-4)" }}>
+                    <label className="field-label">Disposition Notes</label>
+                    <textarea
+                      className="textarea"
+                      placeholder="Enter disposition notes..."
+                      value={dispositionNotes}
+                      onChange={(e) => setDispositionNotes(e.target.value)}
+                    />
+                  </div>
+
+                  {/* Informational only — an unpaid balance no longer blocks discharge */}
+                  {hasOutstandingBalance && (
+                    <div
+                      className="alert"
+                      style={{
+                        marginBottom: "var(--space-3)",
+                        padding: "var(--space-3)",
+                        borderRadius: "6px",
+                        color: "#92400e",
+                        backgroundColor: "#fffbeb",
+                        border: "1px solid #fde68a",
+                      }}
+                    >
+                      <i className="bi bi-info-circle-fill me-2"></i>
+                      <strong>Unpaid balance:</strong> {formatCurrency(billing?.balance)} remains on this patient's
+                      account. The patient can still be discharged — the balance stays outstanding and can be settled
+                      later in full, in installments, or with a discount/waiver via Bulk Payment.
+                    </div>
+                  )}
+
+                  <div className="flex gap-3 flex-wrap" style={{ marginBottom: "var(--space-4)" }}>
+                    <button className="btn btn-success" onClick={handleDischargeHome}>
+                      <i className="bi bi-house me-1"></i> Discharge Home
+                    </button>
+                    <button className="btn btn-warning" onClick={handleLama}>
+                      <i className="bi bi-exclamation-triangle me-1"></i> Left Against Medical Advice
+                    </button>
+                    <button className="btn btn-danger" onClick={handleDeceased}>
+                      <i className="bi bi-heart me-1"></i> Deceased
+                    </button>
+                  </div>
+
+                  <h6 className="text-sm font-semibold" style={{ marginBottom: "var(--space-2)" }}>
+                    Transfer to Admission
+                  </h6>
+                  <form onSubmit={submitTransfer}>
+                    <div className="field-row">
+                      <div className="field" style={{ marginBottom: 0 }}>
+                        <select
+                          className="select"
+                          value={transferWard}
+                          onChange={handleTransferWardChange}
+                          required
+                        >
+                          <option value="">Select ward</option>
+                          {wards.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field" style={{ marginBottom: 0 }}>
+                        <select
+                          className="select"
+                          value={transferForm.bed}
+                          onChange={handleTransferFormChange("bed")}
+                          required
+                        >
+                          <option value="">Select bed</option>
+                          {transferBeds.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.bed_number}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field" style={{ marginBottom: 0 }}>
+                        <select
+                          className="select"
+                          value={transferForm.admitting_doctor}
+                          onChange={handleTransferFormChange("admitting_doctor")}
+                          required
+                        >
+                          <option value="">Select admitting doctor</option>
+                          {doctors.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.full_name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="field" style={{ marginBottom: "var(--space-3)" }}>
+                      <textarea
+                        className="textarea"
+                        placeholder="Admission diagnosis"
+                        value={transferForm.admission_diagnosis}
+                        onChange={handleTransferFormChange("admission_diagnosis")}
+                      />
+                    </div>
+                    <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+                      <i className="bi bi-arrow-right me-1"></i> Transfer to Admission
+                    </button>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+    </>
+  );
+}
