@@ -213,6 +213,11 @@ export const lookupIcd10 = (query) => unwrap(client.get(`/icd10/lookup/${qs({ q:
 export const autocompleteIcd10 = (query) => unwrap(client.get(`/icd10/autocomplete/${qs({ q: query })}`));
 export const quickAddIcd10 = (payload) => unwrap(client.post("/icd10/quick-add/", payload));
 
+
+export const addEmergencyDiagnosis = (id, payload) => unwrap(client.post(`/emergency-visits/${id}/add-diagnosis/`, payload));
+export const removeEmergencyDiagnosis = (id, diagnosisId) => unwrap(client.delete(`/emergency-visits/${id}/diagnoses/${diagnosisId}/`));
+
+
 // ADMIN MANAGEMENT OF IC10 CODES 
 export const getICD10CodesPaginated = (params) => unwrap(client.get(`/icd10/${qs(params)}`));
 export const getICD10CodeDetail = (id) => unwrap(client.get(`/icd10/${id}/`));

@@ -21,6 +21,8 @@ import {
   getWards,
   getUsers,
   addEmergencyCharge,
+  addEmergencyDiagnosis,
+  removeEmergencyDiagnosis,
 } from "../../services/api";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
@@ -28,6 +30,7 @@ import { toast } from "../../context/ToastContext.jsx";
 import MedicineSearch from "../../components/MedicineSearch";
 import EmergencyProcedureSearch from "../../components/EmergencyProcedureSearch";
 import LabTestSearch from "../../components/LabTestSearch";
+import DiagnosisSearch from "../../components/DiagnosisSearch";
 
 // ---------------------------------------------------------------------------
 // Flash messages (replaces the old inline red error card)
@@ -128,6 +131,12 @@ export default function EmergencyVisitDetail() {
   const [medOrder, setMedOrder] = useState({ medicine: "", dosage: "", route: "IV", quantity: 1 });
   const [medKey, setMedKey] = useState(0);
 
+  // --- Diagnosis form (picker itself is <DiagnosisSearch>) -----------------
+  const [selectedDiagnosis, setSelectedDiagnosis] = useState(null);
+  const [diagKey, setDiagKey] = useState(0);
+  const [diagPrimary, setDiagPrimary] = useState(false);
+  const [diagNotes, setDiagNotes] = useState("");
+
   const [chargeForm, setChargeForm] = useState({ description: "", amount: "" });
 
   const [dispositionNotes, setDispositionNotes] = useState("");
@@ -223,6 +232,41 @@ export default function EmergencyVisitDetail() {
       await createEmergencyNote({ emergency_visit: id, note: noteText });
       setNoteText("");
       flashSuccess("Note added");
+      load(true);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  // --- Diagnosis: pick from <DiagnosisSearch> ------------------------------
+  const submitDiagnosis = async (e) => {
+    e.preventDefault();
+    if (!selectedDiagnosis) {
+      flashError("Please pick a diagnosis from the list.");
+      return;
+    }
+    try {
+      await addEmergencyDiagnosis(id, {
+        code: selectedDiagnosis.code,
+        is_primary: diagPrimary,
+        notes: diagNotes,
+      });
+      setSelectedDiagnosis(null);
+      setDiagKey((k) => k + 1); // clears the picker
+      setDiagPrimary(false);
+      setDiagNotes("");
+      flashSuccess("Diagnosis added");
+      load(true);
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  const handleRemoveDiagnosis = async (diagId) => {
+    if (!window.confirm("Remove this diagnosis?")) return;
+    try {
+      await removeEmergencyDiagnosis(id, diagId);
+      flashSuccess("Diagnosis removed");
       load(true);
     } catch (err) {
       flashError(err.message);
@@ -414,10 +458,13 @@ export default function EmergencyVisitDetail() {
   const submitTransfer = async (e) => {
     e.preventDefault();
     try {
+      // If the admission diagnosis box is empty, fall back to the visit's primary diagnosis.
+      const primary = (ed?.diagnoses || []).find((d) => d.is_primary);
       const admission = await transferToAdmission(id, {
         bed: transferForm.bed,
         admitting_doctor: transferForm.admitting_doctor,
-        admission_diagnosis: transferForm.admission_diagnosis,
+        admission_diagnosis:
+          transferForm.admission_diagnosis || (primary ? `${primary.code} — ${primary.description}` : ""),
         disposition_notes: dispositionNotes,
       });
       flashSuccess("Patient transferred to admission");
@@ -660,7 +707,20 @@ export default function EmergencyVisitDetail() {
     );
 
     renderTableSection(
-      "4. Clinical Notes",
+      "4. Diagnoses",
+      ["Code", "Description", "Type", "Notes"],
+      (visit.diagnoses || []).map((d) => [
+        d.code,
+        d.description,
+        d.is_primary ? "Primary" : "Secondary",
+        d.notes || "—",
+      ]),
+      "No diagnoses recorded.",
+      { 0: { cellWidth: 20 } }
+    );
+
+    renderTableSection(
+      "5. Clinical Notes",
       ["Date / Time", "Author", "Note"],
       (visit.notes || []).map((n) => [formatDateTime(n.created_at), n.author_name || "-", n.note || "-"]),
       "No notes recorded.",
@@ -668,14 +728,14 @@ export default function EmergencyVisitDetail() {
     );
 
     renderTableSection(
-      "5. Ordered Procedures",
+      "6. Ordered Procedures",
       ["Procedure", "Notes", "Status"],
       (visit.procedures || []).map((p) => [p.procedure_name || "-", p.notes || "—", p.status || "-"]),
       "No procedures recorded."
     );
 
     renderTableSection(
-      "6. Medication Orders",
+      "7. Medication Orders",
       ["Medicine", "Dosage", "Route", "Qty", "Status"],
       (visit.medication_orders || []).map((m) => [
         m.medicine_name || "-",
@@ -688,7 +748,7 @@ export default function EmergencyVisitDetail() {
     );
 
     renderTableSection(
-      "7. Laboratory",
+      "8. Laboratory",
       ["Test", "Priority", "Status", "Result"],
       (visit.lab_orders || []).map((o) => [
         o.test_name || "-",
@@ -832,6 +892,7 @@ export default function EmergencyVisitDetail() {
 
   const vitalsList = ed.vitals || [];
   const notesList = ed.notes || [];
+  const diagnosesList = ed.diagnoses || [];
   const proceduresList = ed.procedures || [];
   const labOrdersList = ed.lab_orders || [];
   const medOrdersList = ed.medication_orders || [];
@@ -839,6 +900,7 @@ export default function EmergencyVisitDetail() {
   const tabs = [
     { key: "vitals", label: "Vitals", icon: "bi-heart-pulse", count: vitalsList.length },
     { key: "notes", label: "Notes", icon: "bi-file-text", count: notesList.length },
+    { key: "diagnosis", label: "Diagnosis", icon: "bi-clipboard2-pulse", count: diagnosesList.length },
     { key: "procedures", label: "Procedures", icon: "bi-scissors", count: proceduresList.length },
     { key: "labs", label: "Lab", icon: "bi-droplet", count: labOrdersList.length },
     { key: "medications", label: "Medications", icon: "bi-capsule", count: medOrdersList.length },
@@ -1024,6 +1086,23 @@ export default function EmergencyVisitDetail() {
                     <span className="diagnosis-chip__code">CC</span>
                     {ed.chief_complaint}
                   </div>
+                </div>
+              )}
+
+              {diagnosesList.length > 0 && (
+                <div style={{ marginTop: "var(--space-3)" }}>
+                  <div className="text-sm text-muted">Diagnosis</div>
+                  {diagnosesList.map((d) => (
+                    <div key={d.id} className="diagnosis-chip">
+                      <span className="diagnosis-chip__code">{d.code}</span>
+                      {d.description}
+                      {d.is_primary && (
+                        <span className="badge badge-primary" style={{ marginLeft: 6 }}>
+                          Primary
+                        </span>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -1283,6 +1362,91 @@ export default function EmergencyVisitDetail() {
                           <div className="timeline-item__time">
                             {n.author_name} • {new Date(n.created_at).toLocaleString()}
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* ----------------------- DIAGNOSIS ------------------------ */}
+              {currentTab === "diagnosis" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={submitDiagnosis} style={{ marginBottom: "var(--space-4)" }}>
+                      {/* Click to browse every ICD-10 code, type to search, or add
+                          a missing one from the pop-up. */}
+                      <DiagnosisSearch
+                        key={diagKey}
+                        id={`ed-diag-${id}`}
+                        label=""
+                        required
+                        excludeCodes={diagnosesList.map((d) => d.code)}
+                        onSelect={setSelectedDiagnosis}
+                        onClear={() => setSelectedDiagnosis(null)}
+                      />
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "var(--space-3)",
+                          alignItems: "center",
+                          marginTop: "var(--space-3)",
+                        }}
+                      >
+                        <div className="field" style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Notes (optional)"
+                            maxLength={255}
+                            value={diagNotes}
+                            onChange={(e) => setDiagNotes(e.target.value)}
+                          />
+                        </div>
+                        <label
+                          className="text-sm"
+                          style={{ display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={diagPrimary}
+                            onChange={(e) => setDiagPrimary(e.target.checked)}
+                          />
+                          Primary
+                        </label>
+                        <button type="submit" className="btn btn-primary" disabled={!selectedDiagnosis}>
+                          <i className="bi bi-plus-circle me-1"></i> Add
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {diagnosesList.length === 0 ? (
+                    <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
+                      No diagnoses recorded
+                    </div>
+                  ) : (
+                    <div className="rx-list ed-scroll">
+                      {diagnosesList.map((d) => (
+                        <div key={d.id} className="rx-item">
+                          <div style={{ minWidth: 0 }}>
+                            <div className="rx-item__name">
+                              {d.code} — {d.description}{" "}
+                              {d.is_primary && <span className="badge badge-primary">Primary</span>}
+                            </div>
+                            <div className="rx-item__detail">
+                              {d.notes || "—"} • {d.diagnosed_by_name} • {new Date(d.diagnosed_at).toLocaleString()}
+                            </div>
+                          </div>
+                          {isActive && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => handleRemoveDiagnosis(d.id)}
+                            >
+                              Remove
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1869,10 +2033,14 @@ export default function EmergencyVisitDetail() {
                         </select>
                       </div>
                     </div>
-                    <div className="field" style={{ marginBottom: "var(--space-3)" , marginTop: "12px" }}>
+                    <div className="field" style={{ marginBottom: "var(--space-3)", marginTop: "12px" }}>
                       <textarea
                         className="textarea"
-                        placeholder="Admission diagnosis"
+                        placeholder={
+                          diagnosesList.find((d) => d.is_primary)
+                            ? "Admission diagnosis (defaults to the primary diagnosis if left blank)"
+                            : "Admission diagnosis"
+                        }
                         value={transferForm.admission_diagnosis}
                         onChange={handleTransferFormChange("admission_diagnosis")}
                       />

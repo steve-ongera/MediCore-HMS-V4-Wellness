@@ -281,3 +281,25 @@ class EmergencyLabResult(BaseModel):
 
     class Meta:
         db_table = "emergency_lab_results"
+
+
+class EmergencyDiagnosis(BaseModel):
+    emergency_visit = models.ForeignKey(EmergencyVisit, on_delete=models.CASCADE, related_name="diagnoses")
+    # Master code lives in the api app; we only reference it.
+    icd10 = models.ForeignKey("api.ICD10Code", null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="emergency_diagnoses")
+    # Snapshot, so the visit record doesn't change if the master code is edited.
+    code = models.CharField(max_length=10)
+    description = models.CharField(max_length=500)
+    is_primary = models.BooleanField(default=False)
+    notes = models.CharField(max_length=255, blank=True)
+    diagnosed_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL,
+                                     related_name="emergency_diagnoses_made")
+    diagnosed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "emergency_diagnoses"
+        ordering = ["-is_primary", "diagnosed_at"]
+
+    def __str__(self):
+        return f"{self.code} - {self.emergency_visit.visit_number}"

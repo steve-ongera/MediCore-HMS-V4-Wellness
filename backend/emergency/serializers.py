@@ -5,7 +5,7 @@ from .models import (
     EmergencyBay, EmergencyVisit, TriageVitals, EmergencyNote,
     EmergencyProcedureCatalog, EmergencyProcedure,
     EmergencyMedicationOrder, EmergencyMedicationAdministration,
-    EmergencyBayCharge, EmergencyLabOrder, EmergencyLabResult,
+    EmergencyBayCharge, EmergencyLabOrder, EmergencyLabResult,  EmergencyDiagnosis,
 )
 
 
@@ -165,7 +165,26 @@ class EnterEmergencyLabResultSerializer(serializers.Serializer):
         if not attrs.get("result_text", "").strip() and not attrs.get("result_file"):
             raise serializers.ValidationError("Enter result text or attach a file.")
         return attrs
-    
+
+
+
+class EmergencyDiagnosisSerializer(serializers.ModelSerializer):
+    diagnosed_by_name = serializers.CharField(source="diagnosed_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = EmergencyDiagnosis
+        fields = ["id", "emergency_visit", "icd10", "code", "description", "is_primary",
+                  "notes", "diagnosed_by", "diagnosed_by_name", "diagnosed_at"]
+        read_only_fields = fields
+
+
+class AddEmergencyDiagnosisSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=10)
+    is_primary = serializers.BooleanField(default=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
+
+
+
 class EmergencyVisitSerializer(serializers.ModelSerializer):
     patient_name = serializers.CharField(source="patient.full_name", read_only=True)
     hospital_number = serializers.CharField(source="patient.hospital_number", read_only=True)
@@ -174,6 +193,7 @@ class EmergencyVisitSerializer(serializers.ModelSerializer):
     duration_hours = serializers.SerializerMethodField()
     branch_name = serializers.SerializerMethodField()
     lab_orders = EmergencyLabOrderSerializer(many=True, read_only=True)
+    diagnoses = EmergencyDiagnosisSerializer(many=True, read_only=True)
 
     vitals = TriageVitalsSerializer(many=True, read_only=True)
     notes = EmergencyNoteSerializer(many=True, read_only=True)
@@ -188,7 +208,7 @@ class EmergencyVisitSerializer(serializers.ModelSerializer):
             "bay", "bay_number", "triage_level", "arrival_mode", "chief_complaint",
             "attending_doctor", "attending_doctor_name", "registered_by", "status",
             "arrived_at", "disposition_at", "disposition_notes", "admission", "duration_hours",
-            "vitals", "notes", "procedures", "medication_orders", "bay_charges", "branch_name", "lab_orders",
+            "vitals", "notes", "procedures", "medication_orders", "bay_charges", "branch_name", "lab_orders", "diagnoses",
         ]
         read_only_fields = [
             "id", "visit_number", "registered_by", "status", "arrived_at",

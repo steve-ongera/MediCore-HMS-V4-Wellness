@@ -22,10 +22,13 @@ from api.permissions import ReadOnlyOrSuperAdmin
 
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from api.models import LabTestCatalog
-from .models import EmergencyLabOrder, EmergencyLabOrderStatus, EmergencyLabResult
+from rest_framework.exceptions import ValidationError, NotFound
+from api.models import (Patient, Invoice, MedicineBatch, StockTransaction,
+                        StockTransactionType, Role, ICD10Code)
+from .models import EmergencyLabOrder, EmergencyLabOrderStatus, EmergencyLabResult ,  EmergencyDiagnosis
 from .serializers import (
     EmergencyLabOrderSerializer, OrderEmergencyLabSerializer,
-    EnterEmergencyLabResultSerializer, EmergencyLabResultSerializer,
+    EnterEmergencyLabResultSerializer, EmergencyLabResultSerializer, EmergencyDiagnosisSerializer, AddEmergencyDiagnosisSerializer
 )
 
 from inpatient.models import Bed, BedStatus, Admission
@@ -260,6 +263,56 @@ class EmergencyVisitViewSet(BaseModelViewSet):
             proc.save(update_fields=["invoice"])
 
         return Response(EmergencyProcedureSerializer(proc).data, status=status.HTTP_201_CREATED)
+
+
+    @action(detail=True, methods=["post"], url_path="add-diagnosis")
+    def add_diagnosis(self, request, pk=None):
+        ed_visit = self.get_object()
+        if ed_visit.status != EmergencyStatus.IN_ED:
+            raise ValidationError({"detail": "This ED encounter is already closed."})
+
+        serializer = AddEmergencyDiagnosisSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        code = d["code"].strip().upper()
+        icd = ICD10Code.objects.filter(code__iexact=code).first()
+        if not icd:
+            raise ValidationError({"code": "ICD-10 code not found. Add it from the search box first."})
+        if ed_visit.diagnoses.filter(code__iexact=icd.code).exists():
+            raise ValidationError({"code": f"{icd.code} is already on this visit."})
+
+        with transaction.atomic():
+            # The first diagnosis is always primary; otherwise only if asked.
+            make_primary = d["is_primary"] or not ed_visit.diagnoses.exists()
+            if make_primary:
+                ed_visit.diagnoses.filter(is_primary=True).update(is_primary=False)
+            diagnosis = EmergencyDiagnosis.objects.create(
+                emergency_visit=ed_visit, icd10=icd, code=icd.code,
+                description=icd.description, is_primary=make_primary,
+                notes=d.get("notes", ""), diagnosed_by=request.user,
+            )
+        return Response(EmergencyDiagnosisSerializer(diagnosis).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["delete"], url_path=r"diagnoses/(?P<diagnosis_id>[^/.]+)")
+    def remove_diagnosis(self, request, pk=None, diagnosis_id=None):
+        ed_visit = self.get_object()
+        if ed_visit.status != EmergencyStatus.IN_ED:
+            raise ValidationError({"detail": "This ED encounter is already closed."})
+
+        diagnosis = ed_visit.diagnoses.filter(pk=diagnosis_id).first()
+        if not diagnosis:
+            raise NotFound("Diagnosis not found on this visit.")
+
+        with transaction.atomic():
+            was_primary = diagnosis.is_primary
+            diagnosis.delete()
+            if was_primary:  # promote the oldest remaining one
+                nxt = ed_visit.diagnoses.order_by("diagnosed_at").first()
+                if nxt:
+                    nxt.is_primary = True
+                    nxt.save(update_fields=["is_primary"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     # -----------------------------------------------------------------
     # Disposition actions
