@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { getAvailableEmergencyBays, getUsers, registerEmergencyVisit, searchPatient } from "../../services/api";
+import { getAvailableEmergencyBays, getUsers, registerEmergencyVisit } from "../../services/api";
+import PatientSearch from "../../components/PatientSearch";
 
 export default function RegisterEmergency() {
   const navigate = useNavigate();
 
-  const [patientQuery, setPatientQuery] = useState("");
-  const [patientResults, setPatientResults] = useState([]);
   const [selectedPatient, setSelectedPatient] = useState(null);
+  const [patientError, setPatientError] = useState("");
 
   const [bays, setBays] = useState([]);
   const [doctors, setDoctors] = useState([]);
@@ -42,28 +42,12 @@ export default function RegisterEmergency() {
     }
   };
 
-  const handlePatientSearch = async (e) => {
-    e.preventDefault();
-    if (!patientQuery.trim()) return;
-    try {
-      // Deliberately group-wide — NOT getPatients() (that's the
-      // branch-scoped list action). A patient is a centralized record
-      // across every branch; an emergency can be registered for anyone
-      // regardless of where they first registered, so this must use the
-      // dedicated /patients/search/ endpoint instead.
-      const data = await searchPatient(patientQuery);
-      setPatientResults(data.patients || []);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
   const handleFormChange = (field) => (e) => setForm((p) => ({ ...p, [field]: e.target.value }));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!selectedPatient) {
-      setError("Please select a patient first.");
+      setPatientError("Please select a patient first.");
       return;
     }
     setSubmitting(true);
@@ -83,15 +67,6 @@ export default function RegisterEmergency() {
     } finally {
       setSubmitting(false);
     }
-  };
-
-  // Triage level labels for display
-  const triageLabels = {
-    "1": "1 - Resuscitation (Immediate)",
-    "2": "2 - Emergent (< 10 min)",
-    "3": "3 - Urgent (< 30 min)",
-    "4": "4 - Less Urgent (< 60 min)",
-    "5": "5 - Non-Urgent"
   };
 
   return (
@@ -126,94 +101,19 @@ export default function RegisterEmergency() {
           </h5>
         </div>
         <div className="card-body">
-          <form onSubmit={handlePatientSearch}>
-            <div className="field-row">
-              <div className="field" style={{ marginBottom: 0, flex: 1 }}>
-                <label className="field-label">Search Patient</label>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="Search by name / phone / hospital number"
-                  value={patientQuery}
-                  onChange={(e) => setPatientQuery(e.target.value)}
-                />
-              </div>
-              <div className="field" style={{ marginBottom: 0, display: "flex", alignItems: "flex-end" }}>
-                <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                  <i className="bi bi-search  me-1"></i> Search
-                </button>
-              </div>
-            </div>
-          </form>
-
-          {patientResults.length > 0 && (
-            <div style={{ marginTop: "var(--space-4)" }}>
-              <div className="text-sm font-semibold" style={{ marginBottom: "var(--space-2)" }}>
-                Search Results ({patientResults.length})
-              </div>
-              <div className="table-scroll">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Hospital #</th>
-                      <th>Phone</th>
-                      <th>Branch</th>
-                      <th className="cell-actions"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {patientResults.map((p) => (
-                      <tr key={p.id}>
-                        <td className="cell-primary">{p.full_name}</td>
-                        <td className="cell-mono">{p.hospital_number}</td>
-                        <td>{p.phone}</td>
-                        <td>{p.home_branch_name || "—"}</td>
-                        <td className="cell-actions">
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => setSelectedPatient(p)}
-                          >
-                            <i className="bi bi-check  me-1"></i> Select
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {selectedPatient && (
-            <div className="card" style={{ borderColor: "var(--success)", background: "var(--success-soft)", marginTop: "var(--space-4)" }}>
-              <div className="card-body">
-                <div className="flex items-center gap-3">
-                  <div className="avatar avatar-sm">
-                    <i className="bi bi-person-check fs-xl"></i>
-                  </div>
-                  <div>
-                    <div className="text-sm text-success font-semibold">
-                      <i className="bi bi-check-circle  me-1"></i> Selected Patient
-                    </div>
-                    <div className="font-bold">{selectedPatient.full_name}</div>
-                    <div className="text-sm text-muted">
-                      {selectedPatient.hospital_number} • {selectedPatient.phone}
-                      {selectedPatient.home_branch_name && ` • Registered at ${selectedPatient.home_branch_name}`}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm ml-auto"
-                    onClick={() => setSelectedPatient(null)}
-                  >
-                    <i className="bi bi-x  me-1"></i> Change
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+          {/* Group-wide search (/patients/search/): an emergency can be registered
+              for a patient from any branch. */}
+          <PatientSearch
+            required
+            id="emergency_patient_search"
+            error={patientError}
+            showFollowUp={false}
+            onSelect={(p) => {
+              setSelectedPatient(p);
+              setPatientError("");
+            }}
+            onClear={() => setSelectedPatient(null)}
+          />
         </div>
       </div>
 

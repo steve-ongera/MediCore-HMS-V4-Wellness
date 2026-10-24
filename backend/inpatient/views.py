@@ -1,6 +1,8 @@
 #inpatient/views.py
 from datetime import date
-
+from django.db.models import Q, Case, When, Value, IntegerField
+from rest_framework.exceptions import ValidationError, APIException
+from rest_framework.permissions import IsAuthenticated, BasePermission
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -10,7 +12,7 @@ from rest_framework.exceptions import ValidationError
 
 from api.views import BaseModelViewSet, OutOfStockError
 from api.models import (
-    Patient, Visit, VisitStatus, ConsultationType, Department,
+    Patient, Visit, VisitStatus, ConsultationType, Department, Role,
     User, Invoice, InvoiceSourceType, MedicineBatch, StockTransaction, StockTransactionType,
     Consultation, ConsultationStatus, LabOrder, LabOrderStatus, RadiologyOrder, RadiologyOrderStatus,
     LabTestCatalog, RadiologyTestCatalog,
@@ -36,7 +38,7 @@ from .serializers import (
     WardRoundSerializer, NursingNoteSerializer, InpatientVitalsSerializer,
     MedicationOrderSerializer, MedicationAdministrationSerializer, BedChargeSerializer,
     ProcedureCatalogSerializer, InpatientProcedureSerializer,
-    OrderProcedureSerializer, OrderLabSerializer, OrderRadiologySerializer,
+    OrderProcedureSerializer, OrderLabSerializer, OrderRadiologySerializer, QuickAddProcedureSerializer ,
 )
 
 
@@ -407,6 +409,8 @@ class MedicationOrderViewSet(BaseModelViewSet):
     queryset = MedicationOrder.objects.select_related("medicine", "admission", "admission__visit", "admission__visit__branch").all()
     serializer_class = MedicationOrderSerializer
     filterset_fields = ["admission", "is_active"]
+    pagination_class = None
+
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -459,18 +463,48 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
 
         medicine = order.medicine
         quantity = order.quantity
-        admission_branch_id = order.admission.visit.branch_id if order.admission.visit_id else None
+        admission = order.admission
+        admission_branch_id = admission.visit.branch_id if admission.visit_id else None
 
-        # FEFO scoped to the admitting branch — ward medication is drawn
-        # from that branch's own stock only.
-        batch = (
-            MedicineBatch.objects.filter(medicine=medicine, branch_id=admission_branch_id, quantity_remaining__gte=quantity)
-            .order_by("expiry_date").first()
-        )
-        if not batch:
-            raise OutOfStockError(f"{medicine.name} is out of stock at this branch.")
+        # Without a branch we can't know which stock to draw from, so say so
+        # instead of reporting a misleading "out of stock".
+        if admission_branch_id is None:
+            raise OutOfStockError(
+                "This admission's visit has no branch set, so stock cannot be located. "
+                "Ask an administrator to assign the branch."
+            )
+
+        today = timezone.localdate()
 
         with transaction.atomic():
+            # Unexpired stock at the admitting branch only, FEFO (earliest expiry first).
+            # select_for_update locks the rows so two nurses can't draw the same stock
+            # at the same moment.
+            branch_batches = (
+                MedicineBatch.objects.select_for_update()
+                .filter(
+                    medicine=medicine,
+                    branch_id=admission_branch_id,
+                    expiry_date__gte=today,
+                    quantity_remaining__gt=0,
+                )
+                .order_by("expiry_date")
+            )
+
+            batch = next((b for b in branch_batches if b.quantity_remaining >= quantity), None)
+
+            if batch is None:
+                available = sum(b.quantity_remaining for b in branch_batches)
+                if available == 0:
+                    raise OutOfStockError(
+                        f"{medicine.name} has no unexpired stock at this branch."
+                    )
+                raise OutOfStockError(
+                    f"{medicine.name}: {quantity} needed but no single batch has that many "
+                    f"({available} in total across batches at this branch). "
+                    f"Receive the stock as one batch or reduce the order quantity."
+                )
+
             admin_record = serializer.save(administered_by=self.request.user, batch=batch)
 
             batch.quantity_remaining -= quantity
@@ -478,15 +512,15 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
 
             StockTransaction.objects.create(
                 medicine=medicine, batch=batch, transaction_type=StockTransactionType.STOCK_OUT,
-                quantity=quantity, reason=f"Inpatient administration - {order.admission.admission_number}",
+                quantity=quantity, reason=f"Inpatient administration - {admission.admission_number}",
                 performed_by=self.request.user,
             )
 
             invoice = Invoice.objects.create(
-                patient=order.admission.patient,
-                visit=order.admission.visit,
+                patient=admission.patient,
+                visit=admission.visit,
                 source_type=InvoiceSourceType.PHARMACY,
-                description=f"Inpatient Medication - {medicine.name} x{quantity} ({order.admission.admission_number})",
+                description=f"Inpatient Medication - {medicine.name} x{quantity} ({admission.admission_number})",
                 amount=medicine.unit_price * quantity,
             )
             admin_record.invoice = invoice
@@ -496,17 +530,95 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
 # ---------------------------------------------------------------------------
 # Procedures (catalog + performed)
 # ---------------------------------------------------------------------------
+PROCEDURE_ADD_ROLES = (Role.DOCTOR, Role.NURSE, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+
+
+class CanAddProcedure(BasePermission):
+    message = "You are not permitted to add procedures."
+
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role in PROCEDURE_ADD_ROLES)
+
+
+class DuplicateProcedureError(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "A procedure with this name already exists."
+    default_code = "duplicate_procedure"
+
+
 class ProcedureCatalogViewSet(BaseModelViewSet):
     queryset = ProcedureCatalog.objects.filter(is_active=True)
     serializer_class = ProcedureCatalogSerializer
     permission_classes = [ReadOnlyOrSuperAdmin]
     search_fields = ["name", "code"]
+    pagination_class = None
+
+    AUTOCOMPLETE_LIMIT = 1000  # well above the catalog size: "show me everything" works
+
+    def get_permissions(self):
+        if self.action == "autocomplete":
+            return [IsAuthenticated()]
+        if self.action == "quick_add":
+            return [IsAuthenticated(), CanAddProcedure()]
+        return super().get_permissions()
+
+    @action(detail=False, methods=["get"], url_path="autocomplete")
+    def autocomplete(self, request):
+        """All active procedures, or those matching ?q= on name/code (prefix matches first)."""
+        q = request.query_params.get("q", "").strip()
+        qs = ProcedureCatalog.objects.filter(is_active=True)
+        if q:
+            qs = qs.filter(Q(name__icontains=q) | Q(code__icontains=q)).annotate(
+                _rank=Case(
+                    When(name__istartswith=q, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            ).order_by("_rank", "name")
+        else:
+            qs = qs.order_by("name")
+        return Response(ProcedureCatalogSerializer(qs[: self.AUTOCOMPLETE_LIMIT], many=True).data)
+
+    @action(detail=False, methods=["post"], url_path="quick-add")
+    def quick_add(self, request):
+        import uuid
+        serializer = QuickAddProcedureSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        existing = ProcedureCatalog.objects.filter(name__iexact=d["name"]).first()
+        if existing:
+            if existing.is_active:
+                raise DuplicateProcedureError(
+                    f'"{existing.name}" already exists (KES {existing.price}). Search for it and select it instead.'
+                )
+            raise DuplicateProcedureError(
+                f'"{existing.name}" already exists but is deactivated. Ask an administrator to reactivate it.'
+            )
+
+        code = d["code"]
+        if code:
+            # all_objects so a soft-deleted procedure's code is also treated as taken
+            if ProcedureCatalog.all_objects.filter(code__iexact=code).exists():
+                raise ValidationError({"code": f'The code "{code}" is already used. Leave it blank to auto-generate one.'})
+        else:
+            while True:
+                code = f"PRC-{uuid.uuid4().hex[:6].upper()}"
+                if not ProcedureCatalog.all_objects.filter(code=code).exists():
+                    break
+
+        procedure = ProcedureCatalog.objects.create(
+            code=code, name=d["name"], price=d["price"], is_active=True,
+        )
+        return Response(ProcedureCatalogSerializer(procedure).data, status=status.HTTP_201_CREATED)
 
 
 class InpatientProcedureViewSet(BaseModelViewSet):
     queryset = InpatientProcedure.objects.select_related("procedure", "admission").all()
     serializer_class = InpatientProcedureSerializer
     filterset_fields = ["admission", "status"]
+    pagination_class = None
 
     @action(detail=True, methods=["post"], url_path="complete")
     def complete(self, request, pk=None):

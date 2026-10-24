@@ -1,5 +1,5 @@
 from rest_framework import serializers
-
+from decimal import Decimal
 from api.models import Invoice, InvoiceSourceType
 from .models import (
     Ward, Bed, Admission, BedTransfer, WardRound, NursingNote,
@@ -250,7 +250,21 @@ class ProcedureCatalogSerializer(serializers.ModelSerializer):
         model = ProcedureCatalog
         fields = ["id", "code", "name", "price", "is_active"]
 
+class QuickAddProcedureSerializer(serializers.Serializer):
+    """A missing procedure, added on the spot by clinical staff."""
+    name = serializers.CharField(max_length=150)
+    # > 0 on purpose: a 0 price makes 0-amount invoices.
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0.01"))
+    code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
 
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Name is required.")
+        return value
+
+    def validate_code(self, value):
+        return value.strip().upper()
 
 
 class OrderProcedureSerializer(serializers.Serializer):

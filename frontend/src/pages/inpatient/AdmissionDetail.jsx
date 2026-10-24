@@ -12,20 +12,20 @@ import {
   createWardRound,
   createNursingNote,
   saveInpatientVitals,
-  getMedicines,
   createMedicationOrder,
   discontinueMedicationOrder,
   recordMedicationAdministration,
-  getLabTestCatalog,
   getRadiologyTestCatalog,
   orderLabForAdmission,
   orderRadiologyForAdmission,
-  getProcedureCatalog,
   orderProcedureForAdmission,
   completeProcedure,
 } from "../../services/api";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
+import MedicineSearch from "../../components/MedicineSearch";
+import LabTestSearch from "../../components/LabTestSearch";
+import InpatientProcedureSearch from "../../components/InpatientProcedureSearch";
 
 // ---------------------------------------------------------------------------
 // REPORT PDF — EDIT THESE: clinic details shown on the report header/footer
@@ -34,9 +34,9 @@ const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
   addressLine1: "P.O BOX 00000-80100, MOMBASA",
   addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke",
-  motto: "YOUR HEALTH, OUR PRIORITY", // "" to hide
+  motto: "YOUR HEALTH, OUR PRIORITY",
   footerName: "Wellness Medical Clinic",
-  poweredBy: "Powered by Medicore (www.medicore.com)", // "" to hide
+  poweredBy: "Powered by Medicore (www.medicore.com)",
 };
 
 const RC_NAVY = [31, 56, 100];
@@ -44,7 +44,6 @@ const RC_GREY = [242, 242, 242];
 const RC_BORDER = [166, 166, 166];
 const RC_BLACK = [0, 0, 0];
 
-// Loads an image URL as a base64 PNG data URL (null if it fails)
 const getImageBase64 = (url) =>
   new Promise((resolve) => {
     if (!url) return resolve(null);
@@ -72,7 +71,12 @@ export default function AdmissionDetail() {
   const [admission, setAdmission] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState("patient");
+
+  // Top-level tab state (UI only).
+  const [activeTab, setActiveTab] = useState("patient"); // patient | clinical | medications | procedures | billing | actions
+  const [clinicalSub, setClinicalSub] = useState("rounds"); // rounds | nursing | vitals | lab | radiology
+  const [actionsSub, setActionsSub] = useState("discharge"); // discharge | transfer
+  const [patientSub, setPatientSub] = useState("info"); // info | transfers
 
   const [billing, setBilling] = useState(null);
   const [billingLoading, setBillingLoading] = useState(true);
@@ -84,12 +88,25 @@ export default function AdmissionDetail() {
   const [nnNote, setNnNote] = useState("");
 
   const [vitals, setVitals] = useState({
-    weight_kg: "", height_cm: "", temperature_c: "", pulse_bpm: "",
-    respiratory_rate: "", bp_systolic: "", bp_diastolic: "", oxygen_saturation: "", shift: "MORNING",
+    weight_kg: "",
+    height_cm: "",
+    temperature_c: "",
+    pulse_bpm: "",
+    respiratory_rate: "",
+    bp_systolic: "",
+    bp_diastolic: "",
+    oxygen_saturation: "",
+    shift: "MORNING",
   });
 
-  const [medicines, setMedicines] = useState([]);
-  const [medOrder, setMedOrder] = useState({ medicine: "", dosage: "", route: "ORAL", frequency: "", quantity: 1 });
+  const [medOrder, setMedOrder] = useState({
+    medicine: "",
+    dosage: "",
+    route: "ORAL",
+    frequency: "",
+    quantity: 1,
+  });
+  const [medKey, setMedKey] = useState(0);
 
   const [wards, setWards] = useState([]);
   const [transferWard, setTransferWard] = useState("");
@@ -99,28 +116,28 @@ export default function AdmissionDetail() {
 
   const [dischargeType, setDischargeType] = useState("NORMAL");
   const [dischargeSummary, setDischargeSummary] = useState("");
+  const [discharging, setDischarging] = useState(false);
 
-  // Lab / Radiology / Procedure ordering
-  const [labTests, setLabTests] = useState([]);
+  // Lab tests: the LabTestSearch component loads its own catalog.
+  // labKey resets the search box after a successful order.
   const [selectedLabTest, setSelectedLabTest] = useState("");
+  const [labKey, setLabKey] = useState(0);
   const [radiologyTests, setRadiologyTests] = useState([]);
   const [selectedRadiologyTest, setSelectedRadiologyTest] = useState("");
-  const [procedureCatalog, setProcedureCatalog] = useState([]);
+  // Procedures: the InpatientProcedureSearch component loads its own catalog.
+  // procKey resets the search box after a successful order.
   const [selectedProcedure, setSelectedProcedure] = useState("");
   const [procedureNotes, setProcedureNotes] = useState("");
+  const [procKey, setProcKey] = useState(0);
   const [orderSubmitting, setOrderSubmitting] = useState(false);
 
-  // Admission report PDF
   const [generatingPdf, setGeneratingPdf] = useState(false);
 
   useEffect(() => {
     loadAdmission();
     loadBilling();
     loadWards();
-    loadMedicines();
-    loadLabTests();
     loadRadiologyTests();
-    loadProcedureCatalog();
   }, [id]);
 
   const loadAdmission = async () => {
@@ -150,26 +167,8 @@ export default function AdmissionDetail() {
 
   const loadWards = async () => {
     try {
-      const data = await getWards();
+      const data = await getWards({ all: true });
       setWards(data.results ?? data);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const loadMedicines = async () => {
-    try {
-      const data = await getMedicines();
-      setMedicines(data.results ?? data);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const loadLabTests = async () => {
-    try {
-      const data = await getLabTestCatalog();
-      setLabTests(data.results ?? data);
     } catch (err) {
       setError(err.message);
     }
@@ -179,15 +178,6 @@ export default function AdmissionDetail() {
     try {
       const data = await getRadiologyTestCatalog();
       setRadiologyTests(data.results ?? data);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const loadProcedureCatalog = async () => {
-    try {
-      const data = await getProcedureCatalog();
-      setProcedureCatalog(data.results ?? data);
     } catch (err) {
       setError(err.message);
     }
@@ -243,11 +233,33 @@ export default function AdmissionDetail() {
     setMedOrder((prev) => ({ ...prev, [field]: e.target.value }));
   };
 
+  const handleMedicineSelect = (medicine) => {
+    setMedOrder((prev) => ({ ...prev, medicine: medicine.id }));
+  };
+  const handleMedicineClear = () => {
+    setMedOrder((prev) => ({ ...prev, medicine: "" }));
+  };
+
   const handleCreateMedOrder = async (e) => {
     e.preventDefault();
+    if (!medOrder.medicine) {
+      setError("Please pick a medicine from the list.");
+      return;
+    }
     try {
-      await createMedicationOrder({ admission: id, ...medOrder, quantity: Number(medOrder.quantity) || 1 });
-      setMedOrder({ medicine: "", dosage: "", route: "ORAL", frequency: "", quantity: 1 });
+      await createMedicationOrder({
+        admission: id,
+        ...medOrder,
+        quantity: Number(medOrder.quantity) || 1,
+      });
+      setMedOrder({
+        medicine: "",
+        dosage: "",
+        route: "ORAL",
+        frequency: "",
+        quantity: 1,
+      });
+      setMedKey((k) => k + 1);
       loadAdmission();
     } catch (err) {
       setError(err.message);
@@ -265,7 +277,10 @@ export default function AdmissionDetail() {
 
   const handleAdministerMed = async (orderId) => {
     try {
-      await recordMedicationAdministration({ medication_order: orderId, status: "GIVEN" });
+      await recordMedicationAdministration({
+        medication_order: orderId,
+        status: "GIVEN",
+      });
       loadAdmission();
       loadBilling();
     } catch (err) {
@@ -294,33 +309,33 @@ export default function AdmissionDetail() {
 
   const handleDischarge = async (e) => {
     e.preventDefault();
-
-    // Normal discharge is blocked while there's an outstanding balance.
-    // Every other discharge type (DAMA, Referred Out, Deceased, Absconded)
-    // is allowed to proceed with a balance still owing.
-    if (dischargeType === "NORMAL" && Number(billing?.balance || 0) > 0) {
-      setError(
-        `Cannot process a normal discharge. Outstanding balance: ${formatCurrency(billing?.balance || 0)}. ` +
-        `Please clear the balance first, or select a different discharge type.`
-      );
-      return;
-    }
-
+    setError("");
+    setDischarging(true);
     try {
-      await dischargePatient(id, { discharge_type: dischargeType, discharge_summary: dischargeSummary });
+      await dischargePatient(id, {
+        discharge_type: dischargeType,
+        discharge_summary: dischargeSummary,
+      });
       loadAdmission();
+      loadBilling();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setDischarging(false);
     }
   };
 
   const handleOrderLab = async (e) => {
     e.preventDefault();
-    if (!selectedLabTest) return;
+    if (!selectedLabTest) {
+      setError("Please pick a lab test from the list.");
+      return;
+    }
     setOrderSubmitting(true);
     try {
       await orderLabForAdmission(id, { test: selectedLabTest });
       setSelectedLabTest("");
+      setLabKey((k) => k + 1); // clears the search box
       loadAdmission();
       loadBilling();
     } catch (err) {
@@ -348,12 +363,19 @@ export default function AdmissionDetail() {
 
   const handleOrderProcedure = async (e) => {
     e.preventDefault();
-    if (!selectedProcedure) return;
+    if (!selectedProcedure) {
+      setError("Please pick a procedure from the list.");
+      return;
+    }
     setOrderSubmitting(true);
     try {
-      await orderProcedureForAdmission(id, { procedure: selectedProcedure, notes: procedureNotes });
+      await orderProcedureForAdmission(id, {
+        procedure: selectedProcedure,
+        notes: procedureNotes,
+      });
       setSelectedProcedure("");
       setProcedureNotes("");
+      setProcKey((k) => k + 1); // clears the search box
       loadAdmission();
       loadBilling();
     } catch (err) {
@@ -373,7 +395,9 @@ export default function AdmissionDetail() {
   };
 
   const goToBillingPayment = () => {
-    const unpaidInvoice = billing?.invoices?.find((inv) => Number(inv.balance) > 0);
+    const unpaidInvoice = billing?.invoices?.find(
+      (inv) => Number(inv.balance) > 0
+    );
     if (unpaidInvoice) {
       navigate(`/billing/payments?invoice=${unpaidInvoice.id}`);
     } else {
@@ -381,11 +405,9 @@ export default function AdmissionDetail() {
     }
   };
 
-  /**
-   * Generates the Admission Report PDF in the clinic format (same look as the
-   * receipt): header, title, info grid, tabulated clinical/billing sections,
-   * stamp + signatures, and a footer on every page.
-   */
+  // -------------------------------------------------------------------------
+  // PDF generation (unchanged)
+  // -------------------------------------------------------------------------
   const generateAdmissionReportPdf = async (admissionData, billingData) => {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const pageWidth = doc.internal.pageSize.getWidth();
@@ -397,7 +419,6 @@ export default function AdmissionDetail() {
 
     const base64Logo = await getImageBase64(medicoreLogo);
 
-    // --- Header: logo left, clinic details centred ---
     if (base64Logo) {
       try {
         const props = doc.getImageProperties(base64Logo);
@@ -437,31 +458,43 @@ export default function AdmissionDetail() {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(6);
     doc.setTextColor(110, 110, 110);
-    doc.text(`Generated ${formatDateTime(new Date())}`, pageWidth - marginX, 8.5, { align: "right" });
+    doc.text(
+      `Generated ${formatDateTime(new Date())}`,
+      pageWidth - marginX,
+      8.5,
+      { align: "right" }
+    );
 
     doc.setDrawColor(...RC_NAVY);
     doc.setLineWidth(0.6);
     doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
 
-    // --- Title ---
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
     doc.setTextColor(...RC_NAVY);
-    doc.text("INPATIENT ADMISSION REPORT", pageWidth / 2, 31, { align: "center" });
+    doc.text("INPATIENT ADMISSION REPORT", pageWidth / 2, 31, {
+      align: "center",
+    });
 
-    // --- Admission no + date ---
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(...RC_BLACK);
-    doc.text(`Admission No: ${admissionData.admission_number || "N/A"}`, marginX, 36.5);
     doc.text(
-      `Admitted: ${admissionData.admission_date ? formatDateTime(admissionData.admission_date) : "N/A"}`,
+      `Admission No: ${admissionData.admission_number || "N/A"}`,
+      marginX,
+      36.5
+    );
+    doc.text(
+      `Admitted: ${
+        admissionData.admission_date
+          ? formatDateTime(admissionData.admission_date)
+          : "N/A"
+      }`,
       pageWidth - marginX,
       36.5,
       { align: "right" }
     );
 
-    // Shared table styling (same as receipt)
     const gridStyles = {
       font: "helvetica",
       fontSize: 7.5,
@@ -487,7 +520,6 @@ export default function AdmissionDetail() {
       return y + 2.5;
     };
 
-    // --- 1. Patient & admission info grid ---
     let y = sectionTitle("1. Patient & Admission Particulars", 42);
     const valueW = (contentWidth - 60) / 2;
     autoTable(doc, {
@@ -526,7 +558,6 @@ export default function AdmissionDetail() {
     }
     y += 3;
 
-    // --- 2. Billing summary ---
     y = sectionTitle("2. Billing Summary", y);
     if (billingData?.has_visit) {
       const bw = (contentWidth - 3 * 28) / 3;
@@ -588,7 +619,6 @@ export default function AdmissionDetail() {
       y += 10;
     }
 
-    // Reusable table-section renderer for the remaining clinical sections
     const renderTableSection = (title, head, rows, emptyLabel, columnStyles = {}) => {
       y = sectionTitle(title, y);
       if (rows.length > 0) {
@@ -613,7 +643,6 @@ export default function AdmissionDetail() {
       }
     };
 
-    // --- 3. Ward Rounds ---
     renderTableSection(
       "3. Ward Rounds",
       ["Date", "Doctor", "Notes", "Plan"],
@@ -626,15 +655,17 @@ export default function AdmissionDetail() {
       "No ward rounds recorded."
     );
 
-    // --- 4. Nursing Notes ---
     renderTableSection(
       "4. Nursing Notes",
       ["Shift", "Nurse", "Note"],
-      (admissionData.nursing_notes || []).map((n) => [n.shift || "—", n.nurse_name || "—", n.note || "—"]),
+      (admissionData.nursing_notes || []).map((n) => [
+        n.shift || "—",
+        n.nurse_name || "—",
+        n.note || "—",
+      ]),
       "No nursing notes recorded."
     );
 
-    // --- 5. Vitals ---
     renderTableSection(
       "5. Vitals",
       ["Date/Time", "Shift", "BP", "Temp", "Pulse", "RR", "SpO2", "BMI"],
@@ -651,7 +682,6 @@ export default function AdmissionDetail() {
       "No vitals recorded."
     );
 
-    // --- 6. Medication Orders ---
     renderTableSection(
       "6. Medication Orders",
       ["Medicine", "Dosage", "Route", "Frequency", "Qty", "Status"],
@@ -666,7 +696,6 @@ export default function AdmissionDetail() {
       "No medication orders."
     );
 
-    // --- 7. Lab Requests ---
     renderTableSection(
       "7. Lab Requests",
       ["Test", "Price", "Status", "Ordered", "Result"],
@@ -681,7 +710,6 @@ export default function AdmissionDetail() {
       { 1: { halign: "right" } }
     );
 
-    // --- 8. Radiology Requests ---
     renderTableSection(
       "8. Radiology Requests",
       ["Test", "Price", "Status", "Ordered"],
@@ -695,7 +723,6 @@ export default function AdmissionDetail() {
       { 1: { halign: "right" } }
     );
 
-    // --- 9. Procedures ---
     renderTableSection(
       "9. Procedures",
       ["Procedure", "Price", "Notes", "Status", "Ordered"],
@@ -710,7 +737,6 @@ export default function AdmissionDetail() {
       { 1: { halign: "right" } }
     );
 
-    // --- 10. Bed Transfer History ---
     renderTableSection(
       "10. Bed Transfer History",
       ["Date", "From", "To", "Reason"],
@@ -723,7 +749,6 @@ export default function AdmissionDetail() {
       "No bed transfer history."
     );
 
-    // --- Certification block: stamp + signatures (kept together) ---
     const blockHeight = 42;
     if (y + blockHeight > footerLineY - 2) {
       doc.addPage();
@@ -737,11 +762,15 @@ export default function AdmissionDetail() {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7);
     doc.setTextColor(...RC_BLACK);
-    doc.text("Official Clinic Stamp", marginX + stampW / 2, y + 5, { align: "center" });
+    doc.text("Official Clinic Stamp", marginX + stampW / 2, y + 5, {
+      align: "center",
+    });
     doc.setFont("helvetica", "normal");
     doc.setFontSize(6);
     doc.setTextColor(120, 120, 120);
-    doc.text("(Stamp here)", marginX + stampW / 2, y + stampSize / 2 + 2, { align: "center" });
+    doc.text("(Stamp here)", marginX + stampW / 2, y + stampSize / 2 + 2, {
+      align: "center",
+    });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(6.5);
@@ -764,7 +793,6 @@ export default function AdmissionDetail() {
     doc.text("Medical Records Officer:", pageWidth / 2 + 3, sigY);
     doc.line(pageWidth / 2 + 3, sigY + 6, pageWidth - marginX, sigY + 6);
 
-    // ---- FOOTER on every page ----
     const totalPages = doc.internal.getNumberOfPages();
     for (let p = 1; p <= totalPages; p++) {
       doc.setPage(p);
@@ -776,22 +804,37 @@ export default function AdmissionDetail() {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(6);
       doc.setTextColor(...RC_BLACK);
-      doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, marginX, footerLineY + 4);
+      doc.text(
+        `© ${year} ${CLINIC.footerName}. All rights reserved.`,
+        marginX,
+        footerLineY + 4
+      );
 
       if (CLINIC.poweredBy) {
         doc.setFont("helvetica", "italic");
         doc.setFontSize(5.5);
         doc.setTextColor(90, 90, 90);
-        doc.text(CLINIC.poweredBy, pageWidth - marginX, footerLineY + 4, { align: "right" });
+        doc.text(CLINIC.poweredBy, pageWidth - marginX, footerLineY + 4, {
+          align: "right",
+        });
       }
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(5.2);
       doc.setTextColor(90, 90, 90);
-      doc.text("This is an official medical record. Duplication is prohibited.", marginX, footerLineY + 7.5);
+      doc.text(
+        "This is an official medical record. Duplication is prohibited.",
+        marginX,
+        footerLineY + 7.5
+      );
 
       if (totalPages > 1) {
-        doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, footerLineY + 7.5, { align: "right" });
+        doc.text(
+          `Page ${p} of ${totalPages}`,
+          pageWidth - marginX,
+          footerLineY + 7.5,
+          { align: "right" }
+        );
       }
     }
 
@@ -823,9 +866,14 @@ export default function AdmissionDetail() {
     return (
       <div className="card" style={{ padding: "var(--space-6)", textAlign: "center" }}>
         <div className="text-danger font-semibold">Error loading admission</div>
-        <p className="text-sm text-muted" style={{ marginTop: "var(--space-2)" }}>{error}</p>
-        <button className="btn btn-primary mt-4" onClick={() => navigate("/inpatient/admissions")}>
-          <i className="bi bi-arrow-left  me-1"></i> Back to Admissions
+        <p className="text-sm text-muted" style={{ marginTop: "var(--space-2)" }}>
+          {error}
+        </p>
+        <button
+          className="btn btn-primary mt-4"
+          onClick={() => navigate("/inpatient/admissions")}
+        >
+          <i className="bi bi-arrow-left me-1"></i> Back to Admissions
         </button>
       </div>
     );
@@ -835,909 +883,1494 @@ export default function AdmissionDetail() {
 
   const isActive = admission.status === "ADMITTED";
   const hasOutstandingBalance = Number(billing?.balance || 0) > 0;
-  // A normal discharge requires the bill to be cleared. Every other discharge
-  // type (DAMA, Referred Out, Deceased, Absconded) may proceed with a balance owing.
-  const dischargeBlockedByBalance = dischargeType === "NORMAL" && hasOutstandingBalance;
 
-  const tabs = [
-    { id: "patient", label: "Patient Info", icon: "bi-person" },
-    { id: "billing", label: "Billing", icon: "bi-currency-dollar" },
-    { id: "rounds", label: "Ward Rounds", icon: "bi-clipboard" },
-    { id: "nursing", label: "Nursing Notes", icon: "bi-file-text" },
-    { id: "vitals", label: "Vitals", icon: "bi-heart-pulse" },
-    { id: "medications", label: "Medications", icon: "bi-capsule" },
-    { id: "lab", label: "Lab Requests", icon: "bi-droplet-half" },
-    { id: "radiology", label: "Radiology Requests", icon: "bi-camera" },
-    { id: "procedures", label: "Procedures", icon: "bi-scissors" },
-    { id: "transfers", label: "Bed Transfers", icon: "bi-arrow-left-right" },
-  ];
-
-  if (isActive) {
-    tabs.push({ id: "discharge", label: "Discharge", icon: "bi-door-open" });
-    tabs.push({ id: "transfer", label: "Transfer Bed", icon: "bi-arrows-move" });
-  }
+  const roundsCount = (admission.ward_rounds || []).length;
+  const nursingCount = (admission.nursing_notes || []).length;
+  const vitalsCount = (admission.vitals || []).length;
+  const medsCount = (admission.medication_orders || []).length;
+  const labCount = (admission.lab_orders || []).length;
+  const radCount = (admission.radiology_orders || []).length;
+  const procCount = (admission.procedures || []).length;
+  const transfersCount = (admission.bed_transfers || []).length;
 
   const getStatusBadge = (status) => {
     const statusMap = {
-      "PAID": "badge-success",
-      "PARTIAL": "badge-warning",
-      "UNPAID": "badge-danger",
-      "CANCELLED": "badge-neutral",
-      "COMPLETED": "badge-success",
-      "REPORTED": "badge-success",
-      "ORDERED": "badge-warning",
-      "PENDING": "badge-warning",
-      "COLLECTED": "badge-info",
-      "PROCESSING": "badge-info",
-      "DONE": "badge-info",
+      PAID: "badge-success",
+      PARTIAL: "badge-warning",
+      UNPAID: "badge-danger",
+      CANCELLED: "badge-neutral",
+      COMPLETED: "badge-success",
+      REPORTED: "badge-success",
+      ORDERED: "badge-warning",
+      PENDING: "badge-warning",
+      COLLECTED: "badge-info",
+      PROCESSING: "badge-info",
+      DONE: "badge-info",
     };
     return statusMap[status] || "badge-neutral";
   };
 
+  // Main tabs — Medications and Procedures are their own top-level items.
+  const mainTabs = [
+    { key: "patient", label: "Patient Info", icon: "bi-person" },
+    { key: "clinical", label: "Clinical", icon: "bi-clipboard-pulse" },
+    { key: "medications", label: "Medications", icon: "bi-capsule" },
+    { key: "procedures", label: "Procedures", icon: "bi-scissors" },
+    { key: "billing", label: "Billing", icon: "bi-currency-dollar" },
+    ...(isActive ? [{ key: "actions", label: "Actions", icon: "bi-door-open" }] : []),
+  ];
+  const currentTab = mainTabs.some((t) => t.key === activeTab) ? activeTab : "patient";
+
   return (
     <>
+      <style>{`
+        .adm-layout {
+          display: grid;
+          grid-template-columns: repeat(12, minmax(0, 1fr));
+          gap: var(--space-6, 1.5rem);
+          align-items: start;
+        }
+        .adm-side { grid-column: span 4; display: flex; flex-direction: column; gap: var(--space-4, 1rem); min-width: 0; }
+        .adm-main { grid-column: span 8; min-width: 0; }
+        .adm-tabs {
+          display: flex;
+          gap: 2px;
+          overflow-x: auto;
+          border-bottom: 1px solid var(--border, #e5e7eb);
+          padding: 0 var(--space-3, 0.75rem);
+        }
+        .adm-tab {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 12px 14px;
+          background: none;
+          border: none;
+          border-bottom: 2px solid transparent;
+          margin-bottom: -1px;
+          color: var(--text-muted, #6b7280);
+          font-size: 0.875rem;
+          font-weight: 500;
+          white-space: nowrap;
+          cursor: pointer;
+        }
+        .adm-tab:hover { color: var(--text, #111827); }
+        .adm-tab.is-active {
+          color: var(--primary, #2563eb);
+          border-bottom-color: var(--primary, #2563eb);
+          font-weight: 600;
+        }
+        .adm-tab__count {
+          min-width: 18px;
+          padding: 0 6px;
+          border-radius: 999px;
+          background: var(--surface-muted, #f3f4f6);
+          font-size: 0.7rem;
+          line-height: 18px;
+          text-align: center;
+        }
+        .adm-subtabs {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--space-2);
+          margin-bottom: var(--space-3);
+        }
+        .adm-subtab {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 6px 12px;
+          border-radius: 999px;
+          background: var(--surface-muted, #f3f4f6);
+          border: 1px solid transparent;
+          color: var(--text-muted, #6b7280);
+          font-size: 0.8125rem;
+          font-weight: 500;
+          cursor: pointer;
+        }
+        .adm-subtab:hover { color: var(--text, #111827); }
+        .adm-subtab.is-active {
+          color: var(--primary, #2563eb);
+          background: var(--primary-soft, #eff6ff);
+          border-color: var(--primary, #2563eb);
+          font-weight: 600;
+        }
+        .adm-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: var(--space-3, 0.75rem);
+          padding: 8px 0;
+          border-bottom: 1px solid var(--border, #e5e7eb);
+          font-size: 0.875rem;
+        }
+        .adm-row:last-child { border-bottom: none; }
+        .adm-row__label { color: var(--text-muted, #6b7280); }
+        .adm-row__value { font-weight: 600; text-align: right; }
+        .adm-scroll { max-height: 360px; overflow-y: auto; }
+        @media (max-width: 992px) {
+          .adm-side, .adm-main { grid-column: span 12; }
+        }
+      `}</style>
+
       <div className="page-header">
         <div>
           <div className="page-eyebrow">Inpatient Management</div>
           <h1 className="page-title">{admission.admission_number}</h1>
           <p className="page-subtitle">
-            {admission.patient_name} • {admission.ward_name} / Bed {admission.bed_number}
+            {admission.patient_name} • {admission.ward_name} / Bed{" "}
+            {admission.bed_number}
           </p>
         </div>
         <div className="page-header__actions">
-          <button className="btn btn-secondary" onClick={() => navigate("/inpatient/admissions")}>
-            <i className="bi bi-arrow-left  me-1"></i> Back
+          <button
+            className="btn btn-secondary"
+            onClick={() => navigate("/inpatient/admissions")}
+          >
+            <i className="bi bi-arrow-left me-1"></i> Back
           </button>
-          <button className="btn btn-secondary" onClick={loadAdmission}>
-            <i className="bi bi-arrow-clockwise  me-1"></i> Refresh
+          <button
+            className="btn btn-secondary"
+            onClick={() => {
+              loadAdmission();
+              loadBilling();
+            }}
+          >
+            <i className="bi bi-arrow-clockwise me-1"></i> Refresh
           </button>
-          <button className="btn btn-secondary" onClick={handleDownloadAdmissionPdf} disabled={generatingPdf}>
-            <i className="bi bi-download  me-1"></i> {generatingPdf ? "Generating..." : "Download Report (PDF)"}
+          <button
+            className="btn btn-secondary"
+            onClick={handleDownloadAdmissionPdf}
+            disabled={generatingPdf}
+          >
+            <i className="bi bi-download me-1"></i>{" "}
+            {generatingPdf ? "Generating..." : "Download Report (PDF)"}
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="card" style={{ marginBottom: "var(--space-4)", borderColor: "var(--danger)", background: "var(--danger-soft)" }}>
+        <div
+          className="card"
+          style={{
+            marginBottom: "var(--space-4)",
+            borderColor: "var(--danger)",
+            background: "var(--danger-soft)",
+          }}
+        >
           <div className="card-body">
             <div className="text-danger">
-              <i className="bi bi-exclamation-circle  me-1"></i> {error}
+              <i className="bi bi-exclamation-circle me-1"></i> {error}
             </div>
           </div>
         </div>
       )}
 
-      <div className="card" style={{ marginBottom: "var(--space-6)" }}>
-        <div className="card-body">
-          <div className="patient-header">
-            <div className="avatar avatar-lg">
-              <i className="bi bi-person fs-2xl"></i>
-            </div>
-            <div className="patient-header__meta">
-              <div className="patient-header__name">{admission.patient_name}</div>
-              <div className="patient-header__sub">
-                <span className="patient-header__id">
-                  <i className="bi bi-hash  me-1"></i> {admission.hospital_number}
-                </span>
-                <span>•</span>
-                <span>Ward: {admission.ward_name}</span>
-                <span>•</span>
-                <span>Bed: {admission.bed_number}</span>
-                <span>•</span>
-                <span className={`badge ${isActive ? "badge-primary" : "badge-success"}`}>
-                  <span className="badge-dot"></span>
-                  {admission.status}
-                </span>
-              </div>
-            </div>
-            <div className="patient-header__actions">
-              <span className="text-sm text-muted">
-                <i className="bi bi-clock  me-1"></i> LOS: {admission.length_of_stay_days} days
-              </span>
-            </div>
-          </div>
-
-          <div className="info-grid">
-            <div className="info-item">
-              <div className="info-item__label">Admitting Doctor</div>
-              <div className="info-item__value">{admission.admitting_doctor_name || "—"}</div>
-            </div>
-            <div className="info-item">
-              <div className="info-item__label">Attending Doctor</div>
-              <div className="info-item__value">{admission.attending_doctor_name || "—"}</div>
-            </div>
-            <div className="info-item">
-              <div className="info-item__label">Admission Type</div>
-              <div className="info-item__value">
-                <span className="tag">{admission.admission_type}</span>
-              </div>
-            </div>
-            <div className="info-item">
-              <div className="info-item__label">Admission Date</div>
-              <div className="info-item__value">{new Date(admission.admission_date).toLocaleString()}</div>
-            </div>
-          </div>
-
-          {admission.admission_diagnosis && (
-            <div style={{ marginTop: "var(--space-3)" }}>
-              <div className="text-sm text-muted">Diagnosis</div>
-              <div className="diagnosis-chip">
-                <span className="diagnosis-chip__code">DX</span>
-                {admission.admission_diagnosis}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <div className="tabs">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                className={`tabs__item ${activeTab === tab.id ? "is-active" : ""}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <i className={`bi ${tab.icon}  me-1`}></i> {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="card-body">
-          {/* Patient Info Tab */}
-          {activeTab === "patient" && (
-            <div>
-              <div className="info-grid">
-                <div className="info-item">
-                  <div className="info-item__label">Admission Number</div>
-                  <div className="info-item__value font-mono">{admission.admission_number}</div>
+      <div className="adm-layout">
+        {/* Sidebar */}
+        <aside className="adm-side">
+          <div className="card">
+            <div className="card-body">
+              <div className="patient-header">
+                <div className="avatar avatar-lg">
+                  <i className="bi bi-person fs-2xl"></i>
                 </div>
-                <div className="info-item">
-                  <div className="info-item__label">Status</div>
-                  <div className="info-item__value">
+                <div className="patient-header__meta">
+                  <div className="patient-header__name">{admission.patient_name}</div>
+                  <div className="patient-header__sub">
+                    <span className="patient-header__id">
+                      <i className="bi bi-hash me-1"></i> {admission.hospital_number}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ marginTop: "var(--space-3)" }}>
+                <div className="adm-row">
+                  <span className="adm-row__label">Status</span>
+                  <span className="adm-row__value">
                     <span className={`badge ${isActive ? "badge-primary" : "badge-success"}`}>
                       <span className="badge-dot"></span>
                       {admission.status}
                     </span>
-                  </div>
+                  </span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">Ward</span>
+                  <span className="adm-row__value">{admission.ward_name || "—"}</span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">Bed</span>
+                  <span className="adm-row__value">{admission.bed_number || "—"}</span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">Type</span>
+                  <span className="adm-row__value">
+                    <span className="tag">{admission.admission_type}</span>
+                  </span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">Admitted</span>
+                  <span className="adm-row__value">
+                    {new Date(admission.admission_date).toLocaleString()}
+                  </span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">LOS</span>
+                  <span className="adm-row__value">{admission.length_of_stay_days} days</span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">Admitting Doctor</span>
+                  <span className="adm-row__value">{admission.admitting_doctor_name || "—"}</span>
+                </div>
+                <div className="adm-row">
+                  <span className="adm-row__label">Attending Doctor</span>
+                  <span className="adm-row__value">{admission.attending_doctor_name || "—"}</span>
                 </div>
                 {!isActive && (
                   <>
-                    <div className="info-item">
-                      <div className="info-item__label">Discharge Type</div>
-                      <div className="info-item__value">{admission.discharge_type || "—"}</div>
+                    <div className="adm-row">
+                      <span className="adm-row__label">Discharge Type</span>
+                      <span className="adm-row__value">{admission.discharge_type || "—"}</span>
                     </div>
-                    <div className="info-item">
-                      <div className="info-item__label">Discharge Date</div>
-                      <div className="info-item__value">
-                        {admission.discharge_date ? new Date(admission.discharge_date).toLocaleString() : "—"}
-                      </div>
+                    <div className="adm-row">
+                      <span className="adm-row__label">Discharged</span>
+                      <span className="adm-row__value">
+                        {admission.discharge_date
+                          ? new Date(admission.discharge_date).toLocaleString()
+                          : "—"}
+                      </span>
                     </div>
                   </>
                 )}
               </div>
+
+              {admission.admission_diagnosis && (
+                <div style={{ marginTop: "var(--space-3)" }}>
+                  <div className="text-sm text-muted">Diagnosis</div>
+                  <div className="diagnosis-chip">
+                    <span className="diagnosis-chip__code">DX</span>
+                    {admission.admission_diagnosis}
+                  </div>
+                </div>
+              )}
+
               {admission.discharge_summary && (
-                <div style={{ marginTop: "var(--space-4)" }}>
+                <div style={{ marginTop: "var(--space-3)" }}>
                   <div className="text-sm text-muted">Discharge Summary</div>
-                  <div className="consult-notes-field">{admission.discharge_summary}</div>
+                  <div className="text-sm">{admission.discharge_summary}</div>
                 </div>
               )}
             </div>
-          )}
+          </div>
 
-          {/* Billing Tab */}
-          {activeTab === "billing" && (
-            <div>
+          <div className="card">
+            <div className="card-header">
+              <h5 className="card-title">
+                <i className="bi bi-currency-dollar me-1"></i> Bill Summary
+              </h5>
+              {hasOutstandingBalance && (
+                <span className="badge badge-warning">
+                  <span className="badge-dot"></span>
+                  Unpaid
+                </span>
+              )}
+            </div>
+            <div className="card-body">
               {billingLoading ? (
-                <div className="loading-screen" style={{ padding: "var(--space-6)" }}>
-                  <div className="spinner"></div>
-                  <span className="loading-screen__label">Loading billing summary...</span>
-                </div>
+                <div className="text-sm text-muted">Loading billing...</div>
               ) : !billing?.has_visit ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  <i className="bi bi-info-circle  me-1"></i> No billing data yet. Charges will appear once bed charges or orders are generated.
+                <div className="text-sm text-muted">
+                  No charges yet. They will appear once bed charges or orders are generated.
                 </div>
               ) : (
-                <div>
-                  <div className="stat-grid" style={{ marginBottom: "var(--space-4)" }}>
-                    <div className="stat-card">
-                      <div className="stat-card__top">
-                        <span className="stat-card__label">Grand Total</span>
-                        <div className="stat-card__icon tone-info">
-                          <i className="bi bi-receipt"></i>
-                        </div>
-                      </div>
-                      <div className="stat-card__value">KES {billing.grand_total}</div>
-                    </div>
-                    <div className="stat-card">
-                      <div className="stat-card__top">
-                        <span className="stat-card__label">Amount Paid</span>
-                        <div className="stat-card__icon tone-success">
-                          <i className="bi bi-check-circle"></i>
-                        </div>
-                      </div>
-                      <div className="stat-card__value">KES {billing.amount_paid}</div>
-                    </div>
-                    <div className="stat-card">
-                      <div className="stat-card__top">
-                        <span className="stat-card__label">Balance</span>
-                        <div className="stat-card__icon tone-warning">
-                          <i className="bi bi-currency-dollar"></i>
-                        </div>
-                      </div>
-                      <div className="stat-card__value">KES {billing.balance}</div>
-                    </div>
+                <>
+                  <div className="adm-row">
+                    <span className="adm-row__label">Grand Total</span>
+                    <span className="adm-row__value">{formatCurrency(billing.grand_total)}</span>
                   </div>
-
-                  <div className="table-scroll" style={{ marginBottom: "var(--space-4)" }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Category</th>
-                          <th className="cell-numeric">Items</th>
-                          <th className="cell-numeric">Total</th>
-                          <th className="cell-numeric">Paid</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {Object.entries(billing.breakdown).map(([sourceType, row]) => (
-                          <tr key={sourceType}>
-                            <td>{sourceType}</td>
-                            <td className="cell-numeric">{row.count}</td>
-                            <td className="cell-numeric">KES {row.total}</td>
-                            <td className="cell-numeric">KES {row.paid}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="adm-row">
+                    <span className="adm-row__label">Amount Paid</span>
+                    <span className="adm-row__value">{formatCurrency(billing.amount_paid)}</span>
                   </div>
-
-                  <h6 className="text-sm font-semibold" style={{ marginBottom: "var(--space-3)" }}>Invoice Detail</h6>
-                  <div className="table-scroll">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Invoice #</th>
-                          <th>Type</th>
-                          <th>Description</th>
-                          <th className="cell-numeric">Amount</th>
-                          <th className="cell-numeric">Paid</th>
-                          <th className="cell-numeric">Balance</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {billing.invoices.map((inv) => (
-                          <tr key={inv.id}>
-                            <td className="cell-mono">{inv.invoice_number}</td>
-                            <td>{inv.source_type}</td>
-                            <td>{inv.description}</td>
-                            <td className="cell-numeric">KES {inv.amount}</td>
-                            <td className="cell-numeric">KES {inv.amount_paid}</td>
-                            <td className="cell-numeric">KES {inv.balance}</td>
-                            <td>
-                              <span className={`badge ${getStatusBadge(inv.status)}`}>
-                                <span className="badge-dot"></span>
-                                {inv.status}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="adm-row">
+                    <span className="adm-row__label">Balance</span>
+                    <span
+                      className="adm-row__value"
+                      style={{ color: hasOutstandingBalance ? "#b45309" : undefined }}
+                    >
+                      {formatCurrency(billing.balance)}
+                    </span>
                   </div>
-
-                  <div className="form-actions" style={{ marginTop: "var(--space-4)" }}>
+                  <div className="flex gap-2 flex-wrap" style={{ marginTop: "var(--space-3)" }}>
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      onClick={goToBillingPayment}
-                      disabled={Number(billing.balance) <= 0}
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setActiveTab("billing")}
                     >
-                      <i className="bi bi-credit-card  me-1"></i> Go to Billing / Take Payment
+                      <i className="bi bi-receipt me-1"></i> View Invoices
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => navigate("/billing/bulk-payment")}
+                      disabled={!hasOutstandingBalance}
+                    >
+                      <i className="bi bi-cash-stack me-1"></i> Bulk Payment
                     </button>
                   </div>
-                </div>
+                </>
               )}
             </div>
-          )}
+          </div>
+        </aside>
 
-          {/* Ward Rounds Tab */}
-          {activeTab === "rounds" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleAddWardRound} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field">
-                    <label className="field-label">Notes</label>
-                    <textarea
-                      className="textarea"
-                      placeholder="Enter ward round notes"
-                      value={roundNotes}
-                      onChange={(e) => setRoundNotes(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Plan</label>
-                    <textarea
-                      className="textarea"
-                      placeholder="Enter treatment plan"
-                      value={roundPlan}
-                      onChange={(e) => setRoundPlan(e.target.value)}
-                    />
-                  </div>
-                  <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                    <i className="bi bi-plus-circle  me-1"></i> Add Ward Round
-                  </button>
-                </form>
-              )}
-              {(admission.ward_rounds || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No ward rounds recorded
-                </div>
-              ) : (
-                <div className="timeline">
-                  {(admission.ward_rounds || []).map((r) => (
-                    <div key={r.id} className="timeline-item">
-                      <div className="timeline-item__title">{r.notes}</div>
-                      <div className="timeline-item__time">
-                        {r.doctor_name} • {new Date(r.round_date).toLocaleString()}
-                        {r.plan && <div className="text-sm text-muted mt-1">Plan: {r.plan}</div>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+        {/* Main panel */}
+        <section className="adm-main">
+          <div className="card">
+            <div className="adm-tabs" role="tablist">
+              {mainTabs.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={currentTab === t.key}
+                  className={`adm-tab ${currentTab === t.key ? "is-active" : ""}`}
+                  onClick={() => setActiveTab(t.key)}
+                >
+                  <i className={`bi ${t.icon}`}></i>
+                  {t.label}
+                  {t.key === "clinical" && (roundsCount + nursingCount + vitalsCount + labCount + radCount) > 0 && (
+                    <span className="adm-tab__count">
+                      {roundsCount + nursingCount + vitalsCount + labCount + radCount}
+                    </span>
+                  )}
+                  {t.key === "medications" && medsCount > 0 && (
+                    <span className="adm-tab__count">{medsCount}</span>
+                  )}
+                  {t.key === "procedures" && procCount > 0 && (
+                    <span className="adm-tab__count">{procCount}</span>
+                  )}
+                  {t.key === "billing" && hasOutstandingBalance && (
+                    <span className="adm-tab__count" title="Unpaid balance">!</span>
+                  )}
+                </button>
+              ))}
             </div>
-          )}
 
-          {/* Nursing Notes Tab */}
-          {activeTab === "nursing" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleAddNursingNote} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field-row">
-                    <div className="field">
-                      <label className="field-label">Shift</label>
-                      <select className="select" value={nnShift} onChange={(e) => setNnShift(e.target.value)}>
-                        <option value="MORNING">Morning</option>
-                        <option value="AFTERNOON">Afternoon</option>
-                        <option value="NIGHT">Night</option>
-                      </select>
-                    </div>
-                    <div className="field" style={{ flex: 2 }}>
-                      <label className="field-label">Note</label>
-                      <textarea
-                        className="textarea"
-                        placeholder="Enter nursing note"
-                        value={nnNote}
-                        onChange={(e) => setNnNote(e.target.value)}
-                        required
-                      />
-                    </div>
+            <div className="card-body">
+              {/* ---------------- PATIENT INFO (info + transfers) ---------------- */}
+              {currentTab === "patient" && (
+                <>
+                  <div className="adm-subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={patientSub === "info"}
+                      className={`adm-subtab ${patientSub === "info" ? "is-active" : ""}`}
+                      onClick={() => setPatientSub("info")}
+                    >
+                      <i className="bi bi-info-circle"></i> Details
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={patientSub === "transfers"}
+                      className={`adm-subtab ${patientSub === "transfers" ? "is-active" : ""}`}
+                      onClick={() => setPatientSub("transfers")}
+                    >
+                      <i className="bi bi-arrow-left-right"></i> Bed Transfers
+                      {transfersCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {transfersCount}
+                        </span>
+                      )}
+                    </button>
                   </div>
-                  <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                    <i className="bi bi-plus-circle  me-1"></i> Add Nursing Note
-                  </button>
-                </form>
-              )}
-              {(admission.nursing_notes || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No nursing notes recorded
-                </div>
-              ) : (
-                <div className="timeline">
-                  {(admission.nursing_notes || []).map((n) => (
-                    <div key={n.id} className="timeline-item">
-                      <div className="timeline-item__title">{n.note}</div>
-                      <div className="timeline-item__time">
-                        {n.nurse_name} • {n.shift} shift
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Vitals Tab */}
-          {activeTab === "vitals" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleSaveVitals} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field">
-                    <label className="field-label">Shift</label>
-                    <select className="select" value={vitals.shift} onChange={handleVitalsChange("shift")}>
-                      <option value="MORNING">Morning</option>
-                      <option value="AFTERNOON">Afternoon</option>
-                      <option value="NIGHT">Night</option>
-                    </select>
-                  </div>
-                  <div className="vitals-grid">
-                    <div className="field">
-                      <label className="field-label">Weight (kg)</label>
-                      <input type="number" className="input" placeholder="Weight" value={vitals.weight_kg} onChange={handleVitalsChange("weight_kg")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Height (cm)</label>
-                      <input type="number" className="input" placeholder="Height" value={vitals.height_cm} onChange={handleVitalsChange("height_cm")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Temp (°C)</label>
-                      <input type="number" className="input" placeholder="Temp" value={vitals.temperature_c} onChange={handleVitalsChange("temperature_c")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Pulse (bpm)</label>
-                      <input type="number" className="input" placeholder="Pulse" value={vitals.pulse_bpm} onChange={handleVitalsChange("pulse_bpm")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Respiratory Rate</label>
-                      <input type="number" className="input" placeholder="Respiratory rate" value={vitals.respiratory_rate} onChange={handleVitalsChange("respiratory_rate")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">BP Systolic</label>
-                      <input type="number" className="input" placeholder="Systolic" value={vitals.bp_systolic} onChange={handleVitalsChange("bp_systolic")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">BP Diastolic</label>
-                      <input type="number" className="input" placeholder="Diastolic" value={vitals.bp_diastolic} onChange={handleVitalsChange("bp_diastolic")} />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">SpO2 (%)</label>
-                      <input type="number" className="input" placeholder="SpO2" value={vitals.oxygen_saturation} onChange={handleVitalsChange("oxygen_saturation")} />
-                    </div>
-                  </div>
-                  <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                    <i className="bi bi-floppy  me-1"></i> Save Vitals
-                  </button>
-                </form>
-              )}
-              {(admission.vitals || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No vitals recorded
-                </div>
-              ) : (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Date/Time</th>
-                        <th>Shift</th>
-                        <th className="cell-numeric">BP</th>
-                        <th className="cell-numeric">Temp</th>
-                        <th className="cell-numeric">Pulse</th>
-                        <th className="cell-numeric">SpO2</th>
-                        <th className="cell-numeric">BMI</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(admission.vitals || []).map((v) => (
-                        <tr key={v.id}>
-                          <td>{new Date(v.recorded_at).toLocaleString()}</td>
-                          <td>{v.shift}</td>
-                          <td className="cell-numeric">{v.bp_systolic}/{v.bp_diastolic}</td>
-                          <td className="cell-numeric">{v.temperature_c}°C</td>
-                          <td className="cell-numeric">{v.pulse_bpm}</td>
-                          <td className="cell-numeric">{v.oxygen_saturation}%</td>
-                          <td className="cell-numeric">{v.bmi || "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Medications Tab */}
-          {activeTab === "medications" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleCreateMedOrder} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field-row">
-                    <div className="field">
-                      <label className="field-label">Medicine</label>
-                      <select className="select" value={medOrder.medicine} onChange={handleMedOrderChange("medicine")} required>
-                        <option value="">Select medicine</option>
-                        {medicines.map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Dosage</label>
-                      <input type="text" className="input" placeholder="e.g. 500mg" value={medOrder.dosage} onChange={handleMedOrderChange("dosage")} required />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Route</label>
-                      <select className="select" value={medOrder.route} onChange={handleMedOrderChange("route")}>
-                        <option value="ORAL">Oral</option>
-                        <option value="IV">IV</option>
-                        <option value="IM">IM</option>
-                        <option value="SC">SC</option>
-                        <option value="TOPICAL">Topical</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Frequency</label>
-                      <input type="text" className="input" placeholder="e.g. Every 8 hours" value={medOrder.frequency} onChange={handleMedOrderChange("frequency")} required />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Qty per dose</label>
-                      <input type="number" className="input" min="1" placeholder="Quantity" value={medOrder.quantity} onChange={handleMedOrderChange("quantity")} required />
-                    </div>
-                  </div>
-                  <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                    <i className="bi bi-plus-circle  me-1"></i> Add Medication Order
-                  </button>
-                </form>
-              )}
-              {(admission.medication_orders || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No medication orders
-                </div>
-              ) : (
-                <div className="rx-list">
-                  {(admission.medication_orders || []).map((m) => (
-                    <div key={m.id} className="rx-item">
-                      <div>
-                        <div className="rx-item__name">{m.medicine_name}</div>
-                        <div className="rx-item__detail">
-                          {m.dosage} • {m.route} • {m.frequency} • Qty: {m.quantity}
+                  {patientSub === "info" && (
+                    <div className="info-grid">
+                      <div className="info-item">
+                        <div className="info-item__label">Admission Number</div>
+                        <div className="info-item__value font-mono">
+                          {admission.admission_number}
                         </div>
                       </div>
-                      <div className="flex gap-2 align-items-center">
-                        <span className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}>
-                          <span className="badge-dot"></span>
-                          {m.is_active ? "Active" : "Discontinued"}
-                        </span>
-                        {isActive && m.is_active && (
-                          <>
-                            <button className="btn btn-success btn-sm" onClick={() => handleAdministerMed(m.id)}>
-                              <i className="bi bi-check  me-1"></i> Give
-                            </button>
-                            <button className="btn btn-danger-outline btn-sm" onClick={() => handleDiscontinueMed(m.id)}>
-                              <i className="bi bi-x  me-1"></i> DC
-                            </button>
-                          </>
-                        )}
+                      <div className="info-item">
+                        <div className="info-item__label">Status</div>
+                        <div className="info-item__value">
+                          <span
+                            className={`badge ${isActive ? "badge-primary" : "badge-success"}`}
+                          >
+                            <span className="badge-dot"></span>
+                            {admission.status}
+                          </span>
+                        </div>
                       </div>
+                      {!isActive && (
+                        <>
+                          <div className="info-item">
+                            <div className="info-item__label">Discharge Type</div>
+                            <div className="info-item__value">
+                              {admission.discharge_type || "—"}
+                            </div>
+                          </div>
+                          <div className="info-item">
+                            <div className="info-item__label">Discharge Date</div>
+                            <div className="info-item__value">
+                              {admission.discharge_date
+                                ? new Date(admission.discharge_date).toLocaleString()
+                                : "—"}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                  )}
 
-          {/* Lab Requests Tab */}
-          {activeTab === "lab" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleOrderLab} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field-row">
-                    <div className="field" style={{ flex: 1 }}>
-                      <label className="field-label">Lab Test</label>
-                      <select className="select" value={selectedLabTest} onChange={(e) => setSelectedLabTest(e.target.value)} required>
-                        <option value="">Select lab test</option>
-                        {labTests.map((t) => (
-                          <option key={t.id} value={t.id}>{t.name} (KES {t.price})</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field" style={{ display: "flex", alignItems: "flex-end" }}>
-                      <button type="submit" className="btn btn-primary" disabled={orderSubmitting}>
-                        <i className="bi bi-plus-circle  me-1"></i> Order Lab Test
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
-              {(admission.lab_orders || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No lab requests for this admission
-                </div>
-              ) : (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Test</th>
-                        <th className="cell-numeric">Price</th>
-                        <th>Status</th>
-                        <th>Ordered</th>
-                        <th>Result</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(admission.lab_orders || []).map((o) => (
-                        <tr key={o.id}>
-                          <td className="cell-primary">{o.test_name}</td>
-                          <td className="cell-numeric">KES {o.test_price}</td>
-                          <td>
-                            <span className={`badge ${getStatusBadge(o.status)}`}>
-                              <span className="badge-dot"></span>
-                              {o.status}
-                            </span>
-                          </td>
-                          <td>{new Date(o.ordered_at).toLocaleString()}</td>
-                          <td>
-                            {o.result ? (
-                              <div>
-                                {o.result.result_text && <div className="text-sm">{o.result.result_text}</div>}
-                                {o.result.result_file && (
-                                  <a href={o.result.result_file} target="_blank" rel="noreferrer">
-                                    <i className="bi bi-file-earmark-medical  me-1"></i> View File
-                                  </a>
+                  {patientSub === "transfers" && (
+                    <>
+                      {transfersCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No bed transfer history
+                        </div>
+                      ) : (
+                        <div className="timeline adm-scroll">
+                          {(admission.bed_transfers || []).map((t) => (
+                            <div key={t.id} className="timeline-item">
+                              <div className="timeline-item__title">
+                                <i className="bi bi-arrow-right me-1"></i>{" "}
+                                {t.from_bed_label || "N/A"} → {t.to_bed_label}
+                              </div>
+                              <div className="timeline-item__time">
+                                {new Date(t.transferred_at).toLocaleString()}
+                                {t.reason && (
+                                  <div className="text-sm text-muted mt-1">
+                                    Reason: {t.reason}
+                                  </div>
                                 )}
                               </div>
-                            ) : (
-                              <span className="text-sm text-muted">Pending</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
               )}
-            </div>
-          )}
 
-          {/* Radiology Requests Tab */}
-          {activeTab === "radiology" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleOrderRadiology} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field-row">
-                    <div className="field" style={{ flex: 1 }}>
-                      <label className="field-label">Radiology Test</label>
-                      <select className="select" value={selectedRadiologyTest} onChange={(e) => setSelectedRadiologyTest(e.target.value)} required>
-                        <option value="">Select radiology test</option>
-                        {radiologyTests.map((t) => (
-                          <option key={t.id} value={t.id}>{t.name} (KES {t.price})</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field" style={{ display: "flex", alignItems: "flex-end" }}>
-                      <button type="submit" className="btn btn-primary" disabled={orderSubmitting}>
-                        <i className="bi bi-plus-circle  me-1"></i> Order Radiology
-                      </button>
-                    </div>
+              {/* ---------------- CLINICAL (rounds / nursing / vitals / lab / radiology) ---------------- */}
+              {currentTab === "clinical" && (
+                <>
+                  <div className="adm-subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={clinicalSub === "rounds"}
+                      className={`adm-subtab ${clinicalSub === "rounds" ? "is-active" : ""}`}
+                      onClick={() => setClinicalSub("rounds")}
+                    >
+                      <i className="bi bi-clipboard"></i> Ward Rounds
+                      {roundsCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {roundsCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={clinicalSub === "nursing"}
+                      className={`adm-subtab ${clinicalSub === "nursing" ? "is-active" : ""}`}
+                      onClick={() => setClinicalSub("nursing")}
+                    >
+                      <i className="bi bi-file-text"></i> Nursing Notes
+                      {nursingCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {nursingCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={clinicalSub === "vitals"}
+                      className={`adm-subtab ${clinicalSub === "vitals" ? "is-active" : ""}`}
+                      onClick={() => setClinicalSub("vitals")}
+                    >
+                      <i className="bi bi-heart-pulse"></i> Vitals
+                      {vitalsCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {vitalsCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={clinicalSub === "lab"}
+                      className={`adm-subtab ${clinicalSub === "lab" ? "is-active" : ""}`}
+                      onClick={() => setClinicalSub("lab")}
+                    >
+                      <i className="bi bi-droplet-half"></i> Lab
+                      {labCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {labCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={clinicalSub === "radiology"}
+                      className={`adm-subtab ${clinicalSub === "radiology" ? "is-active" : ""}`}
+                      onClick={() => setClinicalSub("radiology")}
+                    >
+                      <i className="bi bi-camera"></i> Radiology
+                      {radCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {radCount}
+                        </span>
+                      )}
+                    </button>
                   </div>
-                </form>
-              )}
-              {(admission.radiology_orders || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No radiology requests for this admission
-                </div>
-              ) : (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Test</th>
-                        <th className="cell-numeric">Price</th>
-                        <th>Status</th>
-                        <th>Ordered</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(admission.radiology_orders || []).map((o) => (
-                        <tr key={o.id}>
-                          <td className="cell-primary">{o.test_name}</td>
-                          <td className="cell-numeric">KES {o.test_price}</td>
-                          <td>
-                            <span className={`badge ${getStatusBadge(o.status)}`}>
-                              <span className="badge-dot"></span>
-                              {o.status}
-                            </span>
-                          </td>
-                          <td>{new Date(o.ordered_at).toLocaleString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Procedures Tab */}
-          {activeTab === "procedures" && (
-            <div>
-              {isActive && (
-                <form onSubmit={handleOrderProcedure} style={{ marginBottom: "var(--space-4)" }}>
-                  <div className="field-row">
-                    <div className="field" style={{ flex: 1 }}>
-                      <label className="field-label">Procedure</label>
-                      <select className="select" value={selectedProcedure} onChange={(e) => setSelectedProcedure(e.target.value)} required>
-                        <option value="">Select procedure</option>
-                        {procedureCatalog.map((p) => (
-                          <option key={p.id} value={p.id}>{p.name} (KES {p.price})</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field" style={{ flex: 1 }}>
-                      <label className="field-label">Notes</label>
-                      <input
-                        type="text"
-                        className="input"
-                        placeholder="Optional notes"
-                        value={procedureNotes}
-                        onChange={(e) => setProcedureNotes(e.target.value)}
-                      />
-                    </div>
-                    <div className="field" style={{ display: "flex", alignItems: "flex-end" }}>
-                      <button type="submit" className="btn btn-primary" disabled={orderSubmitting}>
-                        <i className="bi bi-plus-circle  me-1"></i> Order Procedure
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
-              {(admission.procedures || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No procedures recorded for this admission
-                </div>
-              ) : (
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Procedure</th>
-                        <th className="cell-numeric">Price</th>
-                        <th>Notes</th>
-                        <th>Status</th>
-                        <th>Ordered</th>
-                        <th className="cell-actions"></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(admission.procedures || []).map((p) => (
-                        <tr key={p.id}>
-                          <td className="cell-primary">{p.procedure_name}</td>
-                          <td className="cell-numeric">KES {p.procedure_price}</td>
-                          <td>{p.notes || "—"}</td>
-                          <td>
-                            <span className={`badge ${getStatusBadge(p.status)}`}>
-                              <span className="badge-dot"></span>
-                              {p.status}
-                            </span>
-                          </td>
-                          <td>{new Date(p.ordered_at).toLocaleString()}</td>
-                          <td className="cell-actions">
-                            {isActive && p.status === "ORDERED" && (
-                              <button className="btn btn-success btn-sm" onClick={() => handleCompleteProcedure(p.id)}>
-                                <i className="bi bi-check  me-1"></i> Complete
+                  {clinicalSub === "rounds" && (
+                    <>
+                      {isActive && (
+                        <form onSubmit={handleAddWardRound} style={{ marginBottom: "var(--space-4)" }}>
+                          <div className="field">
+                            <label className="field-label">Notes</label>
+                            <textarea
+                              className="textarea"
+                              placeholder="Enter ward round notes"
+                              value={roundNotes}
+                              onChange={(e) => setRoundNotes(e.target.value)}
+                              required
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label">Plan</label>
+                            <textarea
+                              className="textarea"
+                              placeholder="Enter treatment plan"
+                              value={roundPlan}
+                              onChange={(e) => setRoundPlan(e.target.value)}
+                            />
+                          </div>
+                          <button
+                            type="submit"
+                            className="btn btn-primary"
+                            style={{ marginTop: "var(--space-3)" }}
+                          >
+                            <i className="bi bi-plus-circle me-1"></i> Add Ward Round
+                          </button>
+                        </form>
+                      )}
+                      {roundsCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No ward rounds recorded
+                        </div>
+                      ) : (
+                        <div className="timeline adm-scroll">
+                          {(admission.ward_rounds || []).map((r) => (
+                            <div key={r.id} className="timeline-item">
+                              <div className="timeline-item__title">{r.notes}</div>
+                              <div className="timeline-item__time">
+                                {r.doctor_name} • {new Date(r.round_date).toLocaleString()}
+                                {r.plan && (
+                                  <div className="text-sm text-muted mt-1">
+                                    Plan: {r.plan}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {clinicalSub === "nursing" && (
+                    <>
+                      {isActive && (
+                        <form onSubmit={handleAddNursingNote} style={{ marginBottom: "var(--space-4)" }}>
+                          <div className="field-row">
+                            <div className="field">
+                              <label className="field-label">Shift</label>
+                              <select
+                                className="select"
+                                value={nnShift}
+                                onChange={(e) => setNnShift(e.target.value)}
+                              >
+                                <option value="MORNING">Morning</option>
+                                <option value="AFTERNOON">Afternoon</option>
+                                <option value="NIGHT">Night</option>
+                              </select>
+                            </div>
+                            <div className="field" style={{ flex: 2 }}>
+                              <label className="field-label">Note</label>
+                              <textarea
+                                className="textarea"
+                                placeholder="Enter nursing note"
+                                value={nnNote}
+                                onChange={(e) => setNnNote(e.target.value)}
+                                required
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="submit"
+                            className="btn btn-primary"
+                            style={{ marginTop: "var(--space-3)" }}
+                          >
+                            <i className="bi bi-plus-circle me-1"></i> Add Nursing Note
+                          </button>
+                        </form>
+                      )}
+                      {nursingCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No nursing notes recorded
+                        </div>
+                      ) : (
+                        <div className="timeline adm-scroll">
+                          {(admission.nursing_notes || []).map((n) => (
+                            <div key={n.id} className="timeline-item">
+                              <div className="timeline-item__title">{n.note}</div>
+                              <div className="timeline-item__time">
+                                {n.nurse_name} • {n.shift} shift
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {clinicalSub === "vitals" && (
+                    <>
+                      {isActive && (
+                        <form onSubmit={handleSaveVitals} style={{ marginBottom: "var(--space-4)" }}>
+                          <div className="field">
+                            <label className="field-label">Shift</label>
+                            <select
+                              className="select"
+                              value={vitals.shift}
+                              onChange={handleVitalsChange("shift")}
+                            >
+                              <option value="MORNING">Morning</option>
+                              <option value="AFTERNOON">Afternoon</option>
+                              <option value="NIGHT">Night</option>
+                            </select>
+                          </div>
+                          <div className="vitals-grid">
+                            <div className="field">
+                              <label className="field-label">Weight (kg)</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Weight"
+                                value={vitals.weight_kg}
+                                onChange={handleVitalsChange("weight_kg")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">Height (cm)</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Height"
+                                value={vitals.height_cm}
+                                onChange={handleVitalsChange("height_cm")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">Temp (°C)</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Temp"
+                                value={vitals.temperature_c}
+                                onChange={handleVitalsChange("temperature_c")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">Pulse (bpm)</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Pulse"
+                                value={vitals.pulse_bpm}
+                                onChange={handleVitalsChange("pulse_bpm")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">Respiratory Rate</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Respiratory rate"
+                                value={vitals.respiratory_rate}
+                                onChange={handleVitalsChange("respiratory_rate")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">BP Systolic</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Systolic"
+                                value={vitals.bp_systolic}
+                                onChange={handleVitalsChange("bp_systolic")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">BP Diastolic</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="Diastolic"
+                                value={vitals.bp_diastolic}
+                                onChange={handleVitalsChange("bp_diastolic")}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">SpO2 (%)</label>
+                              <input
+                                type="number"
+                                className="input"
+                                placeholder="SpO2"
+                                value={vitals.oxygen_saturation}
+                                onChange={handleVitalsChange("oxygen_saturation")}
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="submit"
+                            className="btn btn-primary"
+                            style={{ marginTop: "var(--space-3)" }}
+                          >
+                            <i className="bi bi-floppy me-1"></i> Save Vitals
+                          </button>
+                        </form>
+                      )}
+                      {vitalsCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No vitals recorded
+                        </div>
+                      ) : (
+                        <div className="table-scroll adm-scroll">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Date/Time</th>
+                                <th>Shift</th>
+                                <th className="cell-numeric">BP</th>
+                                <th className="cell-numeric">Temp</th>
+                                <th className="cell-numeric">Pulse</th>
+                                <th className="cell-numeric">SpO2</th>
+                                <th className="cell-numeric">BMI</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(admission.vitals || []).map((v) => (
+                                <tr key={v.id}>
+                                  <td>{new Date(v.recorded_at).toLocaleString()}</td>
+                                  <td>{v.shift}</td>
+                                  <td className="cell-numeric">
+                                    {v.bp_systolic}/{v.bp_diastolic}
+                                  </td>
+                                  <td className="cell-numeric">{v.temperature_c}°C</td>
+                                  <td className="cell-numeric">{v.pulse_bpm}</td>
+                                  <td className="cell-numeric">{v.oxygen_saturation}%</td>
+                                  <td className="cell-numeric">{v.bmi || "—"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {clinicalSub === "lab" && (
+                    <>
+                      {isActive && (
+                        <form onSubmit={handleOrderLab} style={{ marginBottom: "var(--space-4)" }}>
+                          <div
+                            className="field-row"
+                            style={{
+                              display: "flex",
+                              gap: "var(--space-2)",
+                              alignItems: "flex-end",
+                            }}
+                          >
+                            {/* Browse all lab tests, search, or add a missing one */}
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <LabTestSearch
+                                key={labKey}
+                                id={`admission-lab-${id}`}
+                                required
+                                onSelect={(t) => setSelectedLabTest(t.id)}
+                                onClear={() => setSelectedLabTest("")}
+                              />
+                            </div>
+                            <div className="field" style={{ marginBottom: 0 }}>
+                              <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={orderSubmitting || !selectedLabTest}
+                              >
+                                <i className="bi bi-plus-circle me-1"></i> Order Lab Test
                               </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+                            </div>
+                          </div>
+                        </form>
+                      )}
+                      {labCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No lab requests for this admission
+                        </div>
+                      ) : (
+                        <div className="table-scroll adm-scroll">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Test</th>
+                                <th className="cell-numeric">Price</th>
+                                <th>Status</th>
+                                <th>Ordered</th>
+                                <th>Result</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(admission.lab_orders || []).map((o) => (
+                                <tr key={o.id}>
+                                  <td className="cell-primary">{o.test_name}</td>
+                                  <td className="cell-numeric">KES {o.test_price}</td>
+                                  <td>
+                                    <span className={`badge ${getStatusBadge(o.status)}`}>
+                                      <span className="badge-dot"></span>
+                                      {o.status}
+                                    </span>
+                                  </td>
+                                  <td>{new Date(o.ordered_at).toLocaleString()}</td>
+                                  <td>
+                                    {o.result ? (
+                                      <div>
+                                        {o.result.result_text && (
+                                          <div className="text-sm">{o.result.result_text}</div>
+                                        )}
+                                        {o.result.result_file && (
+                                          <a
+                                            href={o.result.result_file}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                          >
+                                            <i className="bi bi-file-earmark-medical me-1"></i> View File
+                                          </a>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-sm text-muted">Pending</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </>
+                  )}
 
-          {/* Bed Transfers Tab */}
-          {activeTab === "transfers" && (
-            <div>
-              {(admission.bed_transfers || []).length === 0 ? (
-                <div className="text-sm text-muted text-center" style={{ padding: "var(--space-6)" }}>
-                  No bed transfer history
-                </div>
-              ) : (
-                <div className="timeline">
-                  {(admission.bed_transfers || []).map((t) => (
-                    <div key={t.id} className="timeline-item">
-                      <div className="timeline-item__title">
-                        <i className="bi bi-arrow-right  me-1"></i> {t.from_bed_label || "N/A"} → {t.to_bed_label}
+                  {clinicalSub === "radiology" && (
+                    <>
+                      {isActive && (
+                        <form onSubmit={handleOrderRadiology} style={{ marginBottom: "var(--space-4)" }}>
+                          <div className="field-row">
+                            <div className="field" style={{ flex: 1 }}>
+                              <label className="field-label">Radiology Test</label>
+                              <select
+                                className="select"
+                                value={selectedRadiologyTest}
+                                onChange={(e) => setSelectedRadiologyTest(e.target.value)}
+                                required
+                              >
+                                <option value="">Select radiology test</option>
+                                {radiologyTests.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.name} (KES {t.price})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="field" style={{ display: "flex", alignItems: "flex-end" }}>
+                              <button
+                                type="submit"
+                                className="btn btn-primary"
+                                disabled={orderSubmitting}
+                              >
+                                <i className="bi bi-plus-circle me-1"></i> Order Radiology
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+                      {radCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No radiology requests for this admission
+                        </div>
+                      ) : (
+                        <div className="table-scroll adm-scroll">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Test</th>
+                                <th className="cell-numeric">Price</th>
+                                <th>Status</th>
+                                <th>Ordered</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(admission.radiology_orders || []).map((o) => (
+                                <tr key={o.id}>
+                                  <td className="cell-primary">{o.test_name}</td>
+                                  <td className="cell-numeric">KES {o.test_price}</td>
+                                  <td>
+                                    <span className={`badge ${getStatusBadge(o.status)}`}>
+                                      <span className="badge-dot"></span>
+                                      {o.status}
+                                    </span>
+                                  </td>
+                                  <td>{new Date(o.ordered_at).toLocaleString()}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+
+              {/* ---------------- MEDICATIONS (main tab) ---------------- */}
+              {currentTab === "medications" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={handleCreateMedOrder} style={{ marginBottom: "var(--space-4)" }}>
+                      <div
+                        className="field-row"
+                        style={{
+                          display: "flex",
+                          gap: "var(--space-2)",
+                          alignItems: "flex-end",
+                          flexWrap: "nowrap",
+                        }}
+                      >
+                        {/* Big medicine search — matches the Consultation prescription
+                            modal: the component's built-in Medicine | Price table. */}
+                        <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+                          <MedicineSearch
+                            key={medKey}
+                            id={`admission-med-${id}`}
+                            required
+                            label="Medicine"
+                            placeholder="Search or select a medicine..."
+                            onSelect={handleMedicineSelect}
+                            onClear={handleMedicineClear}
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 110px" }}>
+                          <label className="field-label">Dosage</label>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="e.g. 500mg"
+                            value={medOrder.dosage}
+                            onChange={handleMedOrderChange("dosage")}
+                            required
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 100px" }}>
+                          <label className="field-label">Route</label>
+                          <select
+                            className="select"
+                            value={medOrder.route}
+                            onChange={handleMedOrderChange("route")}
+                          >
+                            <option value="ORAL">Oral</option>
+                            <option value="IV">IV</option>
+                            <option value="IM">IM</option>
+                            <option value="SC">SC</option>
+                            <option value="TOPICAL">Topical</option>
+                          </select>
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 130px" }}>
+                          <label className="field-label">Frequency</label>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="e.g. 8h"
+                            value={medOrder.frequency}
+                            onChange={handleMedOrderChange("frequency")}
+                            required
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 80px" }}>
+                          <label className="field-label">Qty</label>
+                          <input
+                            type="number"
+                            className="input"
+                            min="1"
+                            placeholder="Qty"
+                            value={medOrder.quantity}
+                            onChange={handleMedOrderChange("quantity")}
+                            required
+                          />
+                        </div>
                       </div>
-                      <div className="timeline-item__time">
-                        {new Date(t.transferred_at).toLocaleString()}
-                        {t.reason && <div className="text-sm text-muted mt-1">Reason: {t.reason}</div>}
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        style={{ marginTop: "var(--space-3)" }}
+                      >
+                        <i className="bi bi-plus-circle me-1"></i> Add Medication Order
+                      </button>
+                    </form>
+                  )}
+                  {medsCount === 0 ? (
+                    <div
+                      className="text-sm text-muted text-center"
+                      style={{ padding: "var(--space-6)" }}
+                    >
+                      No medication orders
+                    </div>
+                  ) : (
+                    <div className="rx-list adm-scroll">
+                      {(admission.medication_orders || []).map((m) => (
+                        <div key={m.id} className="rx-item">
+                          <div>
+                            <div className="rx-item__name">{m.medicine_name}</div>
+                            <div className="rx-item__detail">
+                              {m.dosage} • {m.route} • {m.frequency} • Qty: {m.quantity}
+                            </div>
+                          </div>
+                          <div className="flex gap-2 align-items-center">
+                            <span
+                              className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}
+                            >
+                              <span className="badge-dot"></span>
+                              {m.is_active ? "Active" : "Discontinued"}
+                            </span>
+                            {isActive && m.is_active && (
+                              <>
+                                <button
+                                  className="btn btn-success btn-sm"
+                                  onClick={() => handleAdministerMed(m.id)}
+                                >
+                                  <i className="bi bi-check me-1"></i> Give
+                                </button>
+                                <button
+                                  className="btn btn-danger-outline btn-sm"
+                                  onClick={() => handleDiscontinueMed(m.id)}
+                                >
+                                  <i className="bi bi-x me-1"></i> DC
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* ---------------- PROCEDURES (main tab) ---------------- */}
+              {currentTab === "procedures" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={handleOrderProcedure} style={{ marginBottom: "var(--space-4)" }}>
+                      <div
+                        className="field-row"
+                        style={{
+                          display: "flex",
+                          gap: "var(--space-2)",
+                          alignItems: "flex-end",
+                        }}
+                      >
+                        {/* Browse all procedures, search, or add a missing one */}
+                        <div style={{ flex: 2, minWidth: 0 }}>
+                          <InpatientProcedureSearch
+                            key={procKey}
+                            id={`admission-proc-${id}`}
+                            required
+                            onSelect={(p) => setSelectedProcedure(p.id)}
+                            onClear={() => setSelectedProcedure("")}
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+                          <label className="field-label">Notes</label>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Optional notes"
+                            value={procedureNotes}
+                            onChange={(e) => setProcedureNotes(e.target.value)}
+                          />
+                        </div>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <button
+                            type="submit"
+                            className="btn btn-primary"
+                            disabled={orderSubmitting || !selectedProcedure}
+                          >
+                            <i className="bi bi-plus-circle me-1"></i> Order Procedure
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+                  {procCount === 0 ? (
+                    <div
+                      className="text-sm text-muted text-center"
+                      style={{ padding: "var(--space-6)" }}
+                    >
+                      No procedures recorded for this admission
+                    </div>
+                  ) : (
+                    <div className="table-scroll adm-scroll">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Procedure</th>
+                            <th className="cell-numeric">Price</th>
+                            <th>Notes</th>
+                            <th>Status</th>
+                            <th>Ordered</th>
+                            <th className="cell-actions"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(admission.procedures || []).map((p) => (
+                            <tr key={p.id}>
+                              <td className="cell-primary">{p.procedure_name}</td>
+                              <td className="cell-numeric">KES {p.procedure_price}</td>
+                              <td>{p.notes || "—"}</td>
+                              <td>
+                                <span className={`badge ${getStatusBadge(p.status)}`}>
+                                  <span className="badge-dot"></span>
+                                  {p.status}
+                                </span>
+                              </td>
+                              <td>{new Date(p.ordered_at).toLocaleString()}</td>
+                              <td className="cell-actions">
+                                {isActive && p.status === "ORDERED" && (
+                                  <button
+                                    className="btn btn-success btn-sm"
+                                    onClick={() => handleCompleteProcedure(p.id)}
+                                  >
+                                    <i className="bi bi-check me-1"></i> Complete
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* ---------------- BILLING ---------------- */}
+              {currentTab === "billing" && (
+                <div>
+                  {billingLoading ? (
+                    <div className="loading-screen" style={{ padding: "var(--space-6)" }}>
+                      <div className="spinner"></div>
+                      <span className="loading-screen__label">Loading billing summary...</span>
+                    </div>
+                  ) : !billing?.has_visit ? (
+                    <div
+                      className="text-sm text-muted text-center"
+                      style={{ padding: "var(--space-6)" }}
+                    >
+                      <i className="bi bi-info-circle me-1"></i> No billing data yet. Charges will
+                      appear once bed charges or orders are generated.
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="stat-grid" style={{ marginBottom: "var(--space-4)" }}>
+                        <div className="stat-card">
+                          <div className="stat-card__top">
+                            <span className="stat-card__label">Grand Total</span>
+                            <div className="stat-card__icon tone-info">
+                              <i className="bi bi-receipt"></i>
+                            </div>
+                          </div>
+                          <div className="stat-card__value">KES {billing.grand_total}</div>
+                        </div>
+                        <div className="stat-card">
+                          <div className="stat-card__top">
+                            <span className="stat-card__label">Amount Paid</span>
+                            <div className="stat-card__icon tone-success">
+                              <i className="bi bi-check-circle"></i>
+                            </div>
+                          </div>
+                          <div className="stat-card__value">KES {billing.amount_paid}</div>
+                        </div>
+                        <div className="stat-card">
+                          <div className="stat-card__top">
+                            <span className="stat-card__label">Balance</span>
+                            <div className="stat-card__icon tone-warning">
+                              <i className="bi bi-currency-dollar"></i>
+                            </div>
+                          </div>
+                          <div className="stat-card__value">KES {billing.balance}</div>
+                        </div>
+                      </div>
+
+                      <div className="table-scroll adm-scroll" style={{ marginBottom: "var(--space-4)" }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Category</th>
+                              <th className="cell-numeric">Items</th>
+                              <th className="cell-numeric">Total</th>
+                              <th className="cell-numeric">Paid</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {Object.entries(billing.breakdown).map(([sourceType, row]) => (
+                              <tr key={sourceType}>
+                                <td>{sourceType}</td>
+                                <td className="cell-numeric">{row.count}</td>
+                                <td className="cell-numeric">KES {row.total}</td>
+                                <td className="cell-numeric">KES {row.paid}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <h6
+                        className="text-sm font-semibold"
+                        style={{ marginBottom: "var(--space-3)" }}
+                      >
+                        Invoice Detail
+                      </h6>
+                      <div className="table-scroll adm-scroll">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Invoice #</th>
+                              <th>Type</th>
+                              <th>Description</th>
+                              <th className="cell-numeric">Amount</th>
+                              <th className="cell-numeric">Paid</th>
+                              <th className="cell-numeric">Balance</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {billing.invoices.map((inv) => (
+                              <tr key={inv.id}>
+                                <td className="cell-mono">{inv.invoice_number}</td>
+                                <td>{inv.source_type}</td>
+                                <td>{inv.description}</td>
+                                <td className="cell-numeric">KES {inv.amount}</td>
+                                <td className="cell-numeric">KES {inv.amount_paid}</td>
+                                <td className="cell-numeric">KES {inv.balance}</td>
+                                <td>
+                                  <span className={`badge ${getStatusBadge(inv.status)}`}>
+                                    <span className="badge-dot"></span>
+                                    {inv.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="form-actions" style={{ marginTop: "var(--space-4)" }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={goToBillingPayment}
+                          disabled={Number(billing.balance) <= 0}
+                        >
+                          <i className="bi bi-credit-card me-1"></i> Go to Billing / Take Payment
+                        </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Transfer Bed Tab */}
-          {activeTab === "transfer" && isActive && (
-            <div>
-              <form onSubmit={handleTransferBed}>
-                <div className="field-row">
-                  <div className="field">
-                    <label className="field-label">Ward</label>
-                    <select className="select" value={transferWard} onChange={handleTransferWardChange} required>
-                      <option value="">Select ward</option>
-                      {wards.map((w) => (
-                        <option key={w.id} value={w.id}>{w.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Bed</label>
-                    <select className="select" value={transferBedId} onChange={(e) => setTransferBedId(e.target.value)} required>
-                      <option value="">Select bed</option>
-                      {transferBeds.map((b) => (
-                        <option key={b.id} value={b.id}>{b.bed_number}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Reason</label>
-                    <input type="text" className="input" placeholder="Reason for transfer" value={transferReason} onChange={(e) => setTransferReason(e.target.value)} />
-                  </div>
-                </div>
-                <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                  <i className="bi bi-arrows-move  me-1"></i> Transfer Bed
-                </button>
-              </form>
-            </div>
-          )}
-
-          {/* Discharge Tab */}
-          {activeTab === "discharge" && isActive && (
-            <div>
-              {dischargeBlockedByBalance && (
-                <div
-                  className="card"
-                  style={{
-                    marginBottom: "var(--space-4)",
-                    borderColor: "var(--warning)",
-                    background: "var(--warning-soft)",
-                  }}
-                >
-                  <div className="card-body text-warning">
-                    <i className="bi bi-lock-fill  me-1"></i>
-                    <strong>Discharge Restricted:</strong> This admission has an outstanding balance of{" "}
-                    <strong>KES {billing?.balance}</strong>. A normal discharge requires the bill to be cleared
-                    first. Select a different discharge type (Discharge Against Medical Advice, Referred Out,
-                    Deceased, or Absconded) if the patient needs to leave before the balance is settled.
-                  </div>
+                  )}
                 </div>
               )}
 
-              <form onSubmit={handleDischarge}>
-                <div className="field">
-                  <label className="field-label">Discharge Type</label>
-                  <select className="select" value={dischargeType} onChange={(e) => setDischargeType(e.target.value)}>
-                    <option value="NORMAL">Normal Discharge</option>
-                    <option value="DAMA">Discharge Against Medical Advice</option>
-                    <option value="REFERRED">Referred Out</option>
-                    <option value="DECEASED">Deceased</option>
-                    <option value="ABSCONDED">Absconded</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="field-label">Discharge Summary</label>
-                  <textarea
-                    className="textarea"
-                    placeholder="Enter discharge summary"
-                    value={dischargeSummary}
-                    onChange={(e) => setDischargeSummary(e.target.value)}
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="btn btn-danger"
-                  disabled={dischargeBlockedByBalance}
-                  title={dischargeBlockedByBalance ? "Clear the outstanding balance to unlock normal discharge" : ""}
-                >
-                  <i className={`bi ${dischargeBlockedByBalance ? "bi-lock-fill" : "bi-door-open"}  me-1`}></i>
-                  Discharge Patient
-                </button>
-              </form>
+              {/* ---------------- ACTIONS (discharge / transfer) ---------------- */}
+              {currentTab === "actions" && isActive && (
+                <>
+                  <div className="adm-subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={actionsSub === "discharge"}
+                      className={`adm-subtab ${actionsSub === "discharge" ? "is-active" : ""}`}
+                      onClick={() => setActionsSub("discharge")}
+                    >
+                      <i className="bi bi-door-open"></i> Discharge
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={actionsSub === "transfer"}
+                      className={`adm-subtab ${actionsSub === "transfer" ? "is-active" : ""}`}
+                      onClick={() => setActionsSub("transfer")}
+                    >
+                      <i className="bi bi-arrows-move"></i> Transfer Bed
+                    </button>
+                  </div>
+
+                  {actionsSub === "discharge" && (
+                    <>
+                      {hasOutstandingBalance && (
+                        <div
+                          className="card"
+                          style={{
+                            marginBottom: "var(--space-4)",
+                            borderColor: "var(--warning)",
+                            background: "var(--warning-soft)",
+                          }}
+                        >
+                          <div className="card-body text-warning">
+                            <i className="bi bi-info-circle me-1"></i>
+                            This admission has an outstanding balance of{" "}
+                            <strong>KES {billing?.balance}</strong>. The patient can still be
+                            discharged — the balance stays on their account and can be collected
+                            later from Billing.
+                          </div>
+                        </div>
+                      )}
+
+                      <form onSubmit={handleDischarge}>
+                        <div className="field">
+                          <label className="field-label">Discharge Type</label>
+                          <select
+                            className="select"
+                            value={dischargeType}
+                            onChange={(e) => setDischargeType(e.target.value)}
+                          >
+                            <option value="NORMAL">Normal Discharge</option>
+                            <option value="DAMA">Discharge Against Medical Advice</option>
+                            <option value="REFERRED">Referred Out</option>
+                            <option value="DECEASED">Deceased</option>
+                            <option value="ABSCONDED">Absconded</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Discharge Summary</label>
+                          <textarea
+                            className="textarea"
+                            placeholder="Enter discharge summary"
+                            value={dischargeSummary}
+                            onChange={(e) => setDischargeSummary(e.target.value)}
+                            required
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          className="btn btn-danger"
+                          disabled={discharging}
+                        >
+                          <i className="bi bi-door-open me-1"></i>
+                          {discharging ? "Discharging..." : "Discharge Patient"}
+                        </button>
+                      </form>
+                    </>
+                  )}
+
+                  {actionsSub === "transfer" && (
+                    <form onSubmit={handleTransferBed}>
+                      <div className="field-row">
+                        <div className="field">
+                          <label className="field-label">Ward</label>
+                          <select
+                            className="select"
+                            value={transferWard}
+                            onChange={handleTransferWardChange}
+                            required
+                          >
+                            <option value="">Select ward</option>
+                            {wards.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Bed</label>
+                          <select
+                            className="select"
+                            value={transferBedId}
+                            onChange={(e) => setTransferBedId(e.target.value)}
+                            required
+                          >
+                            <option value="">Select bed</option>
+                            {transferBeds.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.bed_number}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">Reason</label>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Reason for transfer"
+                            value={transferReason}
+                            onChange={(e) => setTransferReason(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        style={{ marginTop: "var(--space-3)" }}
+                      >
+                        <i className="bi bi-arrows-move me-1"></i> Transfer Bed
+                      </button>
+                    </form>
+                  )}
+                </>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        </section>
       </div>
     </>
   );

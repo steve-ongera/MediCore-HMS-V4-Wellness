@@ -31,6 +31,7 @@ def ensure_admission_visit(admission):
         consultation_type=ConsultationType.OTHER,
         status=VisitStatus.IN_CONSULTATION,
         registered_by=admission.admitted_by,
+        branch_id=admission.bed.ward.branch_id,   # <- add this
     )
     admission.visit = visit
     admission.save(update_fields=["visit"])

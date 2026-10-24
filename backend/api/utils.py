@@ -12,13 +12,14 @@ def _random_suffix(length=4):
     return "".join(random.choices(string.digits, k=length))
 
 
+
 def generate_hospital_number():
-    """Format: HOS-YYYY-XXXXX e.g. HOS-2026-00042"""
+    """Generate a clean hospital number, e.g. HOSP-0001."""
     from api.models import Patient
 
-    year = date.today().year
-    count = Patient.all_objects.filter(created_at__year=year).count() + 1
-    return f"HOS-{year}-{count:05d}"
+    count = Patient.all_objects.count() + 1
+    return f"HOSP-{count:04d}"
+
 
 
 def generate_visit_number():

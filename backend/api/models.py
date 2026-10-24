@@ -690,7 +690,12 @@ class Medicine(BaseModel):
         max_digits=10, decimal_places=2, null=True, blank=True,
         help_text="Price billed when this dispense is paid via insurance. Falls back to unit_price if not set."
     )
-    
+
+    is_visible = models.BooleanField(
+        default=True,
+        help_text="When False, the medicine is hidden from search/pickers (still editable by clinical/pharmacy/admin roles).",
+    )
+        
     
 
     class Meta:

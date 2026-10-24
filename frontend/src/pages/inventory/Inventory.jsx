@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "../../context/ToastContext";
 import {
   getMedicines,
@@ -10,7 +10,6 @@ import {
   createMedicineBatch,
   updateMedicineBatch,
   getLowStockMedicines,
-  searchMedicines,
 } from "../../services/api";
 import DataTable from "../../components/DataTable";
 import SearchBar from "../../components/SearchBar";
@@ -19,192 +18,10 @@ import Modal from "../../components/Modal";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import StatCard from "../../components/StatCard";
 import Pagination from "../../components/Pagination";
+import MedicineSearch from "../../components/MedicineSearch";
 import { formatCurrency, formatDate } from "../../utils/formatters";
 
 const PAGE_SIZE = 20;
-const MIN_SEARCH_CHARS = 2;
-
-/* ---------------------------------------------------------------------------
- * MedicineSearchInput
- * Search-as-you-type medicine picker. Suggestions appear after 2 characters.
- *   value    -> selected medicine object (or null)
- *   onChange -> called with the medicine object, or null when cleared
- * ------------------------------------------------------------------------- */
-function MedicineSearchInput({ id, value, onChange, placeholder = "Type at least 2 letters to search..." }) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState([]);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [active, setActive] = useState(-1);
-  const wrapRef = useRef(null);
-  const requestToken = useRef(0);
-
-  // Close the list when clicking outside
-  useEffect(() => {
-    const handler = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
-
-  // Debounced search, only once 2+ characters are typed
-  useEffect(() => {
-    const q = query.trim();
-    if (value || q.length < MIN_SEARCH_CHARS) {
-      setResults([]);
-      setLoading(false);
-      return;
-    }
-
-    const token = ++requestToken.current;
-    setLoading(true);
-
-    const timer = setTimeout(async () => {
-      try {
-        const data = await searchMedicines(q);
-        if (token !== requestToken.current) return; // stale response, ignore
-        setResults(Array.isArray(data) ? data : data?.results || []);
-        setActive(-1);
-        setOpen(true);
-      } catch {
-        if (token === requestToken.current) setResults([]);
-      } finally {
-        if (token === requestToken.current) setLoading(false);
-      }
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [query, value]);
-
-  const select = (medicine) => {
-    onChange(medicine);
-    setQuery("");
-    setResults([]);
-    setOpen(false);
-  };
-
-  const clear = () => {
-    onChange(null);
-    setQuery("");
-  };
-
-  const onKeyDown = (e) => {
-    if (!open || results.length === 0) return;
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setActive((i) => (i + 1) % results.length);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setActive((i) => (i <= 0 ? results.length - 1 : i - 1));
-    } else if (e.key === "Enter" && active >= 0) {
-      e.preventDefault();
-      select(results[active]);
-    } else if (e.key === "Escape") {
-      setOpen(false);
-    }
-  };
-
-  // Selected state: show the chosen medicine with a "Change" button
-  if (value) {
-    return (
-      <div
-        className="input"
-        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
-      >
-        <span>
-          <strong>{value.name}</strong>
-          {value.generic_name ? <span className="text-muted"> · {value.generic_name}</span> : null}
-        </span>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={clear}>
-          Change
-        </button>
-      </div>
-    );
-  }
-
-  const trimmed = query.trim();
-  const showHint = trimmed.length > 0 && trimmed.length < MIN_SEARCH_CHARS;
-  const showEmpty = open && !loading && trimmed.length >= MIN_SEARCH_CHARS && results.length === 0;
-
-  return (
-    <div ref={wrapRef} style={{ position: "relative" }}>
-      <input
-        id={id}
-        type="text"
-        className="input"
-        autoComplete="off"
-        placeholder={placeholder}
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setOpen(true);
-        }}
-        onFocus={() => results.length > 0 && setOpen(true)}
-        onKeyDown={onKeyDown}
-      />
-
-      {showHint && <div className="text-xs text-muted mt-1">Type at least {MIN_SEARCH_CHARS} characters…</div>}
-      {loading && <div className="text-xs text-muted mt-1">Searching…</div>}
-
-      {open && (results.length > 0 || showEmpty) && (
-        <ul
-          style={{
-            position: "absolute",
-            top: "100%",
-            left: 0,
-            right: 0,
-            zIndex: 1055,
-            maxHeight: 260,
-            overflowY: "auto",
-            margin: "4px 0 0",
-            padding: 0,
-            listStyle: "none",
-            background: "var(--surface, #fff)",
-            border: "1px solid var(--border, #d9d9d9)",
-            borderRadius: 8,
-            boxShadow: "0 6px 18px rgba(0,0,0,.12)",
-          }}
-        >
-          {showEmpty && (
-            <li style={{ padding: "10px 12px" }} className="text-muted">
-              No medicines match “{trimmed}”
-            </li>
-          )}
-          {results.map((m, i) => (
-            <li
-              key={m.id}
-              // onMouseDown fires before the input loses focus, so the click always registers
-              onMouseDown={(e) => {
-                e.preventDefault();
-                select(m);
-              }}
-              onMouseEnter={() => setActive(i)}
-              style={{
-                padding: "8px 12px",
-                cursor: "pointer",
-                background: i === active ? "var(--hover, rgba(0,0,0,.06))" : "transparent",
-                display: "flex",
-                justifyContent: "space-between",
-                gap: 12,
-              }}
-            >
-              <span>
-                <div className="fw-semibold">{m.name}</div>
-                <div className="text-xs text-muted">
-                  {[m.generic_name, m.category].filter(Boolean).join(" · ") || "—"}
-                </div>
-              </span>
-              <span className="text-xs text-muted" style={{ whiteSpace: "nowrap" }}>
-                {m.current_stock || 0} in stock
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
 
 /* ---------------------------------------------------------------------------
  * Inventory page
@@ -261,8 +78,8 @@ export default function Inventory() {
     quantity_received: "",
     expiry_date: "",
   });
-  // The medicine object chosen via search in the Add Batch modal
-  const [selectedBatchMedicine, setSelectedBatchMedicine] = useState(null);
+  // Changing this key resets the <MedicineSearch> box in the Add Batch modal
+  const [batchMedKey, setBatchMedKey] = useState(0);
 
   const [editingMedicineId, setEditingMedicineId] = useState(null);
   const [editMedicineForm, setEditMedicineForm] = useState({
@@ -284,7 +101,12 @@ export default function Inventory() {
 
   const resetBatchForm = () => {
     setBatchForm({ medicine: "", supplier: "", batch_number: "", quantity_received: "", expiry_date: "" });
-    setSelectedBatchMedicine(null);
+    setBatchMedKey((k) => k + 1);
+  };
+
+  const closeBatchModal = () => {
+    setShowBatchModal(false);
+    resetBatchForm();
   };
 
   useEffect(() => {
@@ -473,8 +295,7 @@ export default function Inventory() {
         quantity_received: parseInt(batchForm.quantity_received),
       });
       toast.success("Batch added successfully");
-      setShowBatchModal(false);
-      resetBatchForm();
+      closeBatchModal();
       setBatchPage(1);
       await loadBatches(1);
       await loadCounts();
@@ -1170,17 +991,14 @@ export default function Inventory() {
       {/* Add Batch Modal */}
       <Modal
         show={showBatchModal}
-        onClose={() => {
-          setShowBatchModal(false);
-          resetBatchForm();
-        }}
+        onClose={closeBatchModal}
         title="Add Stock Batch"
         footer={
           <>
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setShowBatchModal(false)}
+              onClick={closeBatchModal}
               disabled={submitting}
             >
               Cancel
@@ -1196,19 +1014,15 @@ export default function Inventory() {
           </>
         }
       >
-        <div className="field">
-          <label className="field-label" htmlFor="batch_medicine">
-            Medicine <span className="required">*</span>
-          </label>
-          <MedicineSearchInput
-            id="batch_medicine"
-            value={selectedBatchMedicine}
-            onChange={(med) => {
-              setSelectedBatchMedicine(med);
-              setBatchForm((prev) => ({ ...prev, medicine: med ? med.id : "" }));
-            }}
-          />
-        </div>
+        <MedicineSearch
+          key={batchMedKey}
+          id="batch_medicine"
+          label="Medicine"
+          required
+          placeholder="Type at least 2 letters to search..."
+          onSelect={(m) => setBatchForm((prev) => ({ ...prev, medicine: m.id }))}
+          onClear={() => setBatchForm((prev) => ({ ...prev, medicine: "" }))}
+        />
         <div className="field">
           <label className="field-label" htmlFor="batch_supplier">
             Supplier

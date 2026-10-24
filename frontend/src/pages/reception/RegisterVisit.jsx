@@ -3,20 +3,25 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "../../context/ToastContext";
 import {
   registerVisit,
-  getPatients,
   getDepartments,
-  searchPatient,
   getFollowUpStatus,
 } from "../../services/api";
 import LoadingSpinner from "../../components/LoadingSpinner";
+import PatientSearch from "../../components/PatientSearch";
 import { formatCurrency, formatDate } from "../../utils/formatters";
+
+// Turns a follow_ups array from the API into { [departmentId]: window }.
+const toFollowUpMap = (list = []) => {
+  const map = {};
+  list.forEach((f) => {
+    map[f.department] = f;
+  });
+  return map;
+};
 
 export default function RegisterVisit() {
   const [loading, setLoading] = useState(false);
-  const [patients, setPatients] = useState([]);
   const [departments, setDepartments] = useState([]);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [showPatientSearch, setShowPatientSearch] = useState(false);
   const navigate = useNavigate();
 
   const [form, setForm] = useState({
@@ -35,11 +40,11 @@ export default function RegisterVisit() {
 
   useEffect(() => {
     loadDepartments();
-    loadPatients();
   }, []);
 
-  // Whenever a patient is selected, ask the backend which departments (if any)
-  // currently give them a free follow-up consultation.
+  // Refresh the selected patient's follow-up windows from the backend. The
+  // search results already carry this data (so the badge appears instantly on
+  // selection); this call keeps it authoritative.
   useEffect(() => {
     if (!form.patient) {
       setFollowUps({});
@@ -52,11 +57,7 @@ export default function RegisterVisit() {
         const res = await getFollowUpStatus(form.patient);
         const data = res?.data ?? res;
         if (cancelled) return;
-        const byDepartment = {};
-        (data?.follow_ups || []).forEach((f) => {
-          byDepartment[f.department] = f;
-        });
-        setFollowUps(byDepartment);
+        setFollowUps(toFollowUpMap(data?.follow_ups));
       } catch (err) {
         // Never block registration if this lookup fails — the backend
         // still applies the correct fee on submit.
@@ -70,6 +71,7 @@ export default function RegisterVisit() {
   }, [form.patient]);
 
   const activeFollowUp = form.department ? followUps[form.department] || null : null;
+  const followUpList = Object.values(followUps);
 
   const loadDepartments = async () => {
     try {
@@ -80,41 +82,19 @@ export default function RegisterVisit() {
     }
   };
 
-  const loadPatients = async () => {
-    // Initial/default list before typing — branch-scoped is fine here,
-    // it's just a starting point for browsing your own recent patients.
-    try {
-      const data = await getPatients({ page: 1, page_size: 100 });
-      setPatients(data.results || []);
-    } catch (err) {
-      toast.error("Failed to load patients");
-    }
-  };
-
-  const searchPatients = async (query) => {
-    if (!query || query.length < 2) {
-      setPatients([]);
-      return;
-    }
-    try {
-      // Deliberately using /patients/search/ (searchPatient) here, NOT
-      // getPatients() — getPatients hits the branch-scoped list action, so
-      // it can only ever return patients registered at the receptionist's
-      // own branch. A visit can be registered here for ANY patient
-      // regardless of which branch they first registered at — the search
-      // endpoint is the one built to stay group-wide.
-      const data = await searchPatient(query);
-      setPatients(data.patients || []);
-    } catch (err) {
-      console.error("Search failed:", err);
-    }
-  };
-
+  // Called by <PatientSearch /> when a patient is picked from the results.
   const handlePatientSelect = (patient) => {
     setSelectedPatient(patient);
-    setForm({ ...form, patient: patient.id });
-    setShowPatientSearch(false);
-    setSearchTerm(patient.full_name);
+    setForm((prev) => ({ ...prev, patient: patient.id }));
+    setFollowUps(toFollowUpMap(patient.follow_ups));
+    if (errors.patient) setErrors((prev) => ({ ...prev, patient: "" }));
+  };
+
+  // Called by <PatientSearch /> when the user edits the text after selecting,
+  // so a stale patient (and their follow-up status) can't be submitted.
+  const handlePatientClear = () => {
+    setSelectedPatient(null);
+    setForm((prev) => ({ ...prev, patient: "" }));
   };
 
   const validate = () => {
@@ -174,117 +154,75 @@ export default function RegisterVisit() {
         </div>
       </div>
 
+      {/* Emergency visit notice */}
+      <div
+        role="note"
+        style={{
+          marginBottom: 'var(--space-4)',
+          padding: 'var(--space-3)',
+          background: 'var(--warning-soft, var(--primary-soft))',
+          border: '1px solid var(--warning-strong, var(--border-default))',
+          borderRadius: 'var(--radius-md)',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 'var(--space-2)'
+        }}
+      >
+        <i
+          className="bi bi-exclamation-triangle"
+          style={{ color: 'var(--warning-strong, var(--danger-strong))', marginTop: 2 }}
+        ></i>
+        <div>
+          <strong>Emergency visit?</strong>
+          <div className="text-xs text-muted">
+            For emergency cases, please navigate to the side navigation and
+            register the patient under the <strong>Register Emergency</strong> section.
+          </div>
+        </div>
+      </div>
+
       <div className="card">
         <div className="card-body">
           <form onSubmit={handleSubmit}>
             {/* Patient Selection */}
-            <div className="field">
-              <label className="field-label" htmlFor="patient_search">
-                Patient <span className="required">*</span>
-              </label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  id="patient_search"
-                  type="text"
-                  className={`input ${errors.patient ? "has-error" : ""}`}
-                  placeholder="Search patient by name, phone, or hospital #..."
-                  value={searchTerm}
-                  onChange={(e) => {
-                    setSearchTerm(e.target.value);
-                    searchPatients(e.target.value);
-                    setShowPatientSearch(true);
-                    // Typing again means the previous selection is no longer
-                    // what the field shows — clear it so a stale patient (and
-                    // their follow-up status) can't be submitted by mistake.
-                    if (selectedPatient) {
-                      setSelectedPatient(null);
-                      setForm((prev) => ({ ...prev, patient: "" }));
-                    }
-                  }}
-                  onFocus={() => {
-                    if (searchTerm.length > 1) setShowPatientSearch(true);
-                  }}
-                  onBlur={() => {
-                    setTimeout(() => setShowPatientSearch(false), 200);
-                  }}
-                />
-                {showPatientSearch && patients.length > 0 && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      width: '100%',
-                      marginTop: 'var(--space-1)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border-default)',
-                      borderRadius: 'var(--radius-md)',
-                      boxShadow: 'var(--shadow-lg)',
-                      zIndex: 1000,
-                      maxHeight: 300,
-                      overflowY: 'auto'
-                    }}
-                  >
-                    {patients.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        style={{
-                          display: 'block',
-                          width: '100%',
-                          textAlign: 'left',
-                          padding: 'var(--space-2) var(--space-3)',
-                          border: 'none',
-                          background: 'transparent',
-                          transition: 'background var(--duration-fast) var(--ease-standard)'
-                        }}
-                        onMouseDown={() => handlePatientSelect(p)}
-                        onMouseEnter={(e) => e.currentTarget.style.background = 'var(--surface-hover)'}
-                        onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-2)' }}>
-                          <div>
-                            <strong>{p.full_name}</strong>
-                            <span className="text-muted text-xs" style={{ marginLeft: 'var(--space-2)' }}>
-                              {p.hospital_number}
-                            </span>
-                          </div>
-                          {p.home_branch_name && (
-                            <span className="tag tag-sm" title="Registered branch">
-                              {p.home_branch_name}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-tertiary">
-                          {p.phone} {p.national_id ? `· ${p.national_id}` : ""}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              {errors.patient && (
-                <div className="field-error">{errors.patient}</div>
-              )}
-              {selectedPatient && (
-                <div style={{
-                  marginTop: 'var(--space-2)',
+            <PatientSearch
+              required
+              error={errors.patient}
+              onSelect={handlePatientSelect}
+              onClear={handlePatientClear}
+            />
+
+            {/* Shown as soon as a patient is selected, before any department is chosen */}
+            {selectedPatient && followUpList.length > 0 && (
+              <div
+                role="status"
+                style={{
+                  marginBottom: 'var(--space-4)',
                   padding: 'var(--space-2) var(--space-3)',
-                  background: 'var(--primary-soft)',
+                  background: 'var(--success-soft, var(--primary-soft))',
+                  border: '1px solid var(--success-strong)',
                   borderRadius: 'var(--radius-md)',
                   display: 'flex',
-                  alignItems: 'center',
+                  alignItems: 'flex-start',
                   gap: 'var(--space-2)'
-                }}>
-                  <i className="bi bi-check-circle" style={{ color: 'var(--success-strong)' }}></i>
-                  <span>
-                    <strong>{selectedPatient.full_name}</strong>
-                    <span className="text-muted text-xs" style={{ marginLeft: 'var(--space-2)' }}>
-                      {selectedPatient.hospital_number} · {selectedPatient.age || "N/A"} years
-                      {selectedPatient.home_branch_name && ` · Registered at ${selectedPatient.home_branch_name}`}
-                    </span>
-                  </span>
+                }}
+              >
+                <i
+                  className="bi bi-arrow-repeat"
+                  style={{ color: 'var(--success-strong)', marginTop: 2 }}
+                ></i>
+                <div>
+                  <strong>Follow-up patient</strong>
+                  <div className="text-xs text-muted">
+                    No consultation fee for:{" "}
+                    {followUpList
+                      .map((f) => `${f.department_name} (until ${formatDate(f.valid_until)})`)
+                      .join(" · ")}
+                    . Choose that department below to register the free follow-up.
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Department and Consultation Type */}
             <div className="field-row">

@@ -1,10 +1,22 @@
 import { useEffect, useState } from "react";
 import { toast } from "../../context/ToastContext";
-import { getMyQueue, saveVitals, getQueue, getPatients } from "../../services/api";
+import { getMyQueue, saveVitals } from "../../services/api";
 import StatusBadge from "../../components/StatusBadge";
 import Modal from "../../components/Modal";
 import LoadingSpinner from "../../components/LoadingSpinner";
+import PatientSearch from "../../components/PatientSearch";
 import { formatTimeAgo } from "../../utils/formatters";
+
+const EMPTY_VITALS = {
+  weight_kg: "",
+  height_cm: "",
+  temperature_c: "",
+  pulse_bpm: "",
+  respiratory_rate: "",
+  bp_systolic: "",
+  bp_diastolic: "",
+  oxygen_saturation: "",
+};
 
 export default function NurseDashboard() {
   const [queue, setQueue] = useState([]);
@@ -12,22 +24,11 @@ export default function NurseDashboard() {
   const [selectedPatient, setSelectedPatient] = useState(null);
   const [showVitalsModal, setShowVitalsModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [showSearchResults, setShowSearchResults] = useState(false);
-  const [searching, setSearching] = useState(false);
 
-  const [vitals, setVitals] = useState({
-    weight_kg: "",
-    height_cm: "",
-    temperature_c: "",
-    pulse_bpm: "",
-    respiratory_rate: "",
-    bp_systolic: "",
-    bp_diastolic: "",
-    oxygen_saturation: "",
-  });
+  // Changing this key remounts PatientSearch, which clears its text after a pick
+  const [searchKey, setSearchKey] = useState(0);
 
+  const [vitals, setVitals] = useState(EMPTY_VITALS);
   const [errors, setErrors] = useState({});
 
   useEffect(() => {
@@ -47,45 +48,15 @@ export default function NurseDashboard() {
     }
   };
 
-  const handleSearch = async (query) => {
-    setSearchTerm(query);
-    if (!query || query.length < 2) {
-      setSearchResults([]);
-      setShowSearchResults(false);
-      return;
-    }
-
-    setSearching(true);
-    try {
-      const data = await getPatients({ search: query, page: 1, page_size: 10 });
-      const patients = data.results || data || [];
-      if (patients.length > 0) {
-        setSearchResults(patients);
-        setShowSearchResults(true);
-      } else {
-        setSearchResults([]);
-        setShowSearchResults(false);
-      }
-    } catch (err) {
-      console.error("Search failed:", err);
-      setSearchResults([]);
-      setShowSearchResults(false);
-    } finally {
-      setSearching(false);
-    }
-  };
-
   const handleSelectPatient = (patient) => {
-    const existingInQueue = queue.find(q => q.patient === patient.id);
+    const existingInQueue = queue.find((q) => q.patient === patient.id);
     if (existingInQueue) {
       toast.info("Patient is already in queue");
       openVitalsModal(existingInQueue);
     } else {
       toast.info("Please register a visit first before recording vitals");
     }
-    setSearchTerm("");
-    setSearchResults([]);
-    setShowSearchResults(false);
+    setSearchKey((k) => k + 1);
   };
 
   const handleVitalsChange = (e) => {
@@ -116,6 +87,13 @@ export default function NurseDashboard() {
     return Object.keys(newErrors).length === 0;
   };
 
+  const closeVitalsModal = () => {
+    setShowVitalsModal(false);
+    setSelectedPatient(null);
+    setVitals(EMPTY_VITALS);
+    setErrors({});
+  };
+
   const handleSubmitVitals = async (e) => {
     e.preventDefault();
     if (!validateVitals()) return;
@@ -127,18 +105,7 @@ export default function NurseDashboard() {
         ...vitals,
       });
       toast.success("Vitals recorded successfully!");
-      setShowVitalsModal(false);
-      setVitals({
-        weight_kg: "",
-        height_cm: "",
-        temperature_c: "",
-        pulse_bpm: "",
-        respiratory_rate: "",
-        bp_systolic: "",
-        bp_diastolic: "",
-        oxygen_saturation: "",
-      });
-      setSelectedPatient(null);
+      closeVitalsModal();
       loadQueue();
     } catch (err) {
       toast.error(err.message || "Failed to record vitals");
@@ -174,134 +141,24 @@ export default function NurseDashboard() {
         <div className="card">
           <div className="card-header">
             <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
                 <h5 className="card-title" style={{ margin: 0 }}>Waiting for Triage</h5>
                 <span className="badge badge-primary">{queue.length}</span>
               </div>
             </div>
           </div>
-          
-          <div className="card-body" style={{ paddingTop: 'var(--space-4)' }}>
-            {/* Search Bar */}
-            <div style={{ marginBottom: 'var(--space-4)' }}>
-              <div style={{ position: 'relative' }}>
-                <div className="search-bar">
-                  <i className="bi bi-search search-bar__icon" aria-hidden="true"></i>
-                  <input
-                    type="text"
-                    className="search-bar__input"
-                    placeholder="Search patient by name, phone, or ID..."
-                    value={searchTerm}
-                    onChange={(e) => handleSearch(e.target.value)}
-                    onFocus={() => {
-                      if (searchResults.length > 0) setShowSearchResults(true);
-                    }}
-                    onBlur={() => {
-                      setTimeout(() => setShowSearchResults(false), 200);
-                    }}
-                  />
-                  {searchTerm && (
-                    <button
-                      type="button"
-                      className="search-bar__clear"
-                      onClick={() => {
-                        setSearchTerm("");
-                        setSearchResults([]);
-                        setShowSearchResults(false);
-                      }}
-                    >
-                      <i className="bi bi-x"></i>
-                    </button>
-                  )}
-                </div>
-                {searching && (
-                  <div style={{
-                    position: 'absolute',
-                    top: '100%',
-                    left: 0,
-                    right: 0,
-                    marginTop: 'var(--space-1)',
-                    padding: 'var(--space-2)',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border-default)',
-                    borderRadius: 'var(--radius-md)',
-                    boxShadow: 'var(--shadow-lg)',
-                    zIndex: 1000,
-                    textAlign: 'center'
-                  }}>
-                    <span className="spinner spinner-sm" style={{ display: 'inline-block', width: '16px', height: '16px' }}></span>
-                    <span className="text-sm text-muted" style={{ marginLeft: 'var(--space-2)' }}>Searching...</span>
-                  </div>
-                )}
-                {showSearchResults && searchResults.length > 0 && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '100%',
-                      left: 0,
-                      right: 0,
-                      marginTop: 'var(--space-1)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border-default)',
-                      borderRadius: 'var(--radius-md)',
-                      boxShadow: 'var(--shadow-lg)',
-                      zIndex: 1000,
-                      maxHeight: 300,
-                      overflowY: 'auto'
-                    }}
-                  >
-                    {searchResults.map((patient) => (
-                      <button
-                        key={patient.id}
-                        type="button"
-                        style={{
-                          display: 'block',
-                          width: '100%',
-                          textAlign: 'left',
-                          padding: 'var(--space-2) var(--space-3)',
-                          border: 'none',
-                          background: 'transparent',
-                          transition: 'background var(--duration-fast) var(--ease-standard)'
-                        }}
-                        onMouseDown={() => handleSelectPatient(patient)}
-                        onMouseEnter={(e) => e.currentTarget.style.background = 'var(--surface-hover)'}
-                        onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-                      >
-                        <div>
-                          <strong>{patient.full_name}</strong>
-                          <span className="text-muted text-xs" style={{ marginLeft: 'var(--space-2)' }}>
-                            #{patient.hospital_number}
-                          </span>
-                        </div>
-                        <div className="text-xs text-tertiary">
-                          {patient.phone} {patient.national_id ? `· ${patient.national_id}` : ""}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {showSearchResults && searchResults.length === 0 && searchTerm.length >= 2 && !searching && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '100%',
-                      left: 0,
-                      right: 0,
-                      marginTop: 'var(--space-1)',
-                      padding: 'var(--space-3)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border-default)',
-                      borderRadius: 'var(--radius-md)',
-                      boxShadow: 'var(--shadow-lg)',
-                      zIndex: 1000,
-                      textAlign: 'center',
-                      color: 'var(--text-tertiary)'
-                    }}
-                  >
-                    No patients found
-                  </div>
-                )}
-              </div>
+
+          <div className="card-body" style={{ paddingTop: "var(--space-4)" }}>
+            {/* Patient search */}
+            <div style={{ marginBottom: "var(--space-4)" }}>
+              <PatientSearch
+                key={searchKey}
+                id="nurse_patient_search"
+                label="Find patient"
+                showFollowUp={false}
+                showSelectedCard={false}
+                onSelect={handleSelectPatient}
+              />
             </div>
 
             {/* Queue List */}
@@ -318,16 +175,16 @@ export default function NurseDashboard() {
                   <div
                     key={entry.id}
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: 'var(--space-4) var(--space-5)',
-                      borderBottom: '1px solid var(--border-subtle)'
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "var(--space-4) var(--space-5)",
+                      borderBottom: "1px solid var(--border-subtle)",
                     }}
                   >
                     <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                        <span style={{ fontWeight: 'var(--fw-semibold)' }}>{entry.patient_name}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                        <span style={{ fontWeight: "var(--fw-semibold)" }}>{entry.patient_name}</span>
                         <span className="text-tertiary text-xs">
                           #{entry.hospital_number}
                         </span>
@@ -360,7 +217,7 @@ export default function NurseDashboard() {
               <h5 className="card-title">Quick Actions</h5>
             </div>
             <div className="card-body">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
                 <button
                   type="button"
                   className="btn btn-primary btn-block"
@@ -388,7 +245,7 @@ export default function NurseDashboard() {
               <h5 className="card-title">Triage Guidelines</h5>
             </div>
             <div className="card-body text-sm">
-              <ul style={{ paddingLeft: 'var(--space-4)', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+              <ul style={{ paddingLeft: "var(--space-4)", display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
                 <li>Record all vital signs accurately</li>
                 <li>Check for allergies before medication</li>
                 <li>Flag urgent cases with priority</li>
@@ -402,12 +259,7 @@ export default function NurseDashboard() {
       {/* Vitals Modal */}
       <Modal
         show={showVitalsModal}
-        onClose={() => {
-          setShowVitalsModal(false);
-          setSelectedPatient(null);
-          setVitals({});
-          setErrors({});
-        }}
+        onClose={closeVitalsModal}
         title="Record Vitals"
         size="lg"
         footer={
@@ -415,7 +267,7 @@ export default function NurseDashboard() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setShowVitalsModal(false)}
+              onClick={closeVitalsModal}
               disabled={submitting}
             >
               Cancel
@@ -443,10 +295,10 @@ export default function NurseDashboard() {
       >
         {selectedPatient && (
           <div style={{
-            marginBottom: 'var(--space-4)',
-            padding: 'var(--space-3)',
-            background: 'var(--primary-soft)',
-            borderRadius: 'var(--radius-md)'
+            marginBottom: "var(--space-4)",
+            padding: "var(--space-3)",
+            background: "var(--primary-soft)",
+            borderRadius: "var(--radius-md)",
           }}>
             <strong>{selectedPatient.patient_name}</strong>
             <span className="text-tertiary ml-2 text-sm">

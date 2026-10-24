@@ -5,6 +5,54 @@ import { createPatient, searchPatient } from "../../services/api";
 import { AuthContext } from "../../context/AuthContext";
 import LoadingSpinner from "../../components/LoadingSpinner";
 
+// ---------------------------------------------------------------------------
+// Age / DOB helpers
+// ---------------------------------------------------------------------------
+const pad = (n) => String(n).padStart(2, "0");
+const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+const ageFromDob = (dob) => {
+  if (!dob) return null;
+  const [y, m, d] = dob.split("-").map(Number);
+  if (!y) return null;
+  const t = new Date();
+  let age = t.getFullYear() - y;
+  const diff = t.getMonth() + 1 - m;
+  if (diff < 0 || (diff === 0 && t.getDate() < d)) age -= 1;
+  return age;
+};
+
+// Random DOB that makes the person exactly `age` today.
+// Range: (today - (age+1) years + 1 day) ... (today - age years)
+const dobFromAge = (age) => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const latest = new Date(today);
+  latest.setFullYear(today.getFullYear() - age);
+  const earliest = new Date(today);
+  earliest.setFullYear(today.getFullYear() - age - 1);
+  earliest.setDate(earliest.getDate() + 1);
+  const days = Math.max(0, Math.round((latest - earliest) / 86400000));
+  for (let i = 0; i < 5; i++) {
+    const d = new Date(earliest);
+    d.setDate(d.getDate() + Math.floor(Math.random() * (days + 1)));
+    const iso = toISO(d);
+    if (ageFromDob(iso) === age) return iso; // guards Feb 29 edge cases
+  }
+  return toISO(latest);
+};
+
+const dobToggleStyle = (active) => ({
+  padding: "2px 10px",
+  fontSize: "0.75rem",
+  fontWeight: 600,
+  border: "1px solid var(--border-default)",
+  borderRadius: "var(--radius-md)",
+  background: active ? "var(--primary-soft, rgba(37,99,235,0.1))" : "transparent",
+  color: "inherit",
+  cursor: "pointer",
+});
+
 export default function RegisterPatient() {
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -29,10 +77,45 @@ export default function RegisterPatient() {
 
   const [errors, setErrors] = useState({});
 
+  // Age / DOB field state
+  const [dobMode, setDobMode] = useState("age"); // "age" | "dob"
+  const [ageText, setAgeText] = useState("");
+  const [dobEstimated, setDobEstimated] = useState(false);
+
   const handleChange = (e) => {
     const { name, value } = e.target;
     setForm((prev) => ({ ...prev, [name]: value }));
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: "" }));
+  };
+
+  const setDob = (dob) => handleChange({ target: { name: "dob", value: dob } });
+
+  const switchDobMode = (next) => {
+    if (next === dobMode) return;
+    if (next === "age") {
+      const a = ageFromDob(form.dob);
+      setAgeText(a !== null && a >= 0 ? String(a) : "");
+    }
+    setDobMode(next);
+  };
+
+  const handleAgeChange = (e) => {
+    const raw = e.target.value.replace(/\D/g, "").slice(0, 3);
+    setAgeText(raw);
+    if (raw === "" || Number(raw) > 120) {
+      setDobEstimated(false);
+      setDob("");
+      return;
+    }
+    // Keep the current DOB if it already matches the typed age
+    if (form.dob && ageFromDob(form.dob) === Number(raw)) return;
+    setDobEstimated(true);
+    setDob(dobFromAge(Number(raw)));
+  };
+
+  const handleDobChange = (e) => {
+    setDobEstimated(false);
+    setDob(e.target.value);
   };
 
   const checkDuplicates = async () => {
@@ -60,7 +143,7 @@ export default function RegisterPatient() {
     if (!form.full_name?.trim()) newErrors.full_name = "Full name is required";
     if (!form.gender) newErrors.gender = "Gender is required";
     if (!form.phone?.trim()) newErrors.phone = "Phone number is required";
-    if (!form.dob) newErrors.dob = "Date of birth is required";
+    if (!form.dob) newErrors.dob = "Enter the patient's age or date of birth";
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -164,18 +247,64 @@ export default function RegisterPatient() {
               </div>
 
               <div className="field-row">
+                {/* Age / Date of Birth (one field, two ways to fill it) */}
                 <div className="field">
-                  <label className="field-label" htmlFor="dob">
-                    Date of Birth <span className="required">*</span>
-                  </label>
-                  <input
-                    id="dob"
-                    name="dob"
-                    type="date"
-                    className={`input ${errors.dob ? "has-error" : ""}`}
-                    value={form.dob}
-                    onChange={handleChange}
-                  />
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <label className="field-label" htmlFor="dob">
+                      Age / Date of Birth <span className="required">*</span>
+                    </label>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        style={dobToggleStyle(dobMode === "age")}
+                        onClick={() => switchDobMode("age")}
+                      >
+                        Age
+                      </button>
+                      <button
+                        type="button"
+                        style={dobToggleStyle(dobMode === "dob")}
+                        onClick={() => switchDobMode("dob")}
+                      >
+                        Date of birth
+                      </button>
+                    </div>
+                  </div>
+
+                  {dobMode === "age" ? (
+                    <input
+                      id="dob"
+                      type="text"
+                      inputMode="numeric"
+                      className={`input ${errors.dob ? "has-error" : ""}`}
+                      placeholder="Enter age in years, e.g. 20"
+                      value={ageText}
+                      onChange={handleAgeChange}
+                    />
+                  ) : (
+                    <input
+                      id="dob"
+                      name="dob"
+                      type="date"
+                      max={toISO(new Date())}
+                      className={`input ${errors.dob ? "has-error" : ""}`}
+                      value={form.dob}
+                      onChange={handleDobChange}
+                    />
+                  )}
+
+                  {dobMode === "age" && dobEstimated && form.dob && (
+                    <div className="text-xs text-muted" style={{ marginTop: 4 }}>
+                      Estimated date of birth: {form.dob}
+                    </div>
+                  )}
                   {errors.dob && (
                     <div className="field-error">{errors.dob}</div>
                   )}

@@ -1,40 +1,37 @@
 // src/components/Modal.jsx
 import { useState, useRef, useEffect } from "react";
 
-export default function Modal({ show, onClose, title, description, children, footer, size = "" }) {
-  // All hooks must be called before any conditional returns
+const BASE_Z = 1000;      // normal modal
+const NESTED_Z = 1100;    // modal opened on top of another modal
+
+export default function Modal({
+  show,
+  onClose,
+  title,
+  description,
+  children,
+  footer,
+  size = "",
+  nested = false,          // NEW: render as a stacked modal
+  zIndex,                  // NEW: optional explicit override
+}) {
   const [isResizing, setIsResizing] = useState(false);
   const [modalWidth, setModalWidth] = useState(null);
   const modalRef = useRef(null);
   const startX = useRef(0);
   const startWidth = useRef(0);
 
-  // Reset width when modal closes
   useEffect(() => {
-    if (!show) {
-      setModalWidth(null);
-    }
+    if (!show) setModalWidth(null);
   }, [show]);
-
-  // Resize event handlers
-  useEffect(() => {
-    if (isResizing) {
-      window.addEventListener("mousemove", handleResizeMove);
-      window.addEventListener("mouseup", handleResizeEnd);
-      return () => {
-        window.removeEventListener("mousemove", handleResizeMove);
-        window.removeEventListener("mouseup", handleResizeEnd);
-      };
-    }
-  }, [isResizing]);
-
-  // Now it's safe to have the conditional return
-  if (!show) return null;
 
   const handleResizeMove = (e) => {
     if (!isResizing) return;
     const delta = e.clientX - startX.current;
-    const newWidth = Math.max(400, Math.min(window.innerWidth - 40, startWidth.current + delta));
+    const newWidth = Math.max(
+      400,
+      Math.min(window.innerWidth - 40, startWidth.current + delta)
+    );
     setModalWidth(newWidth);
   };
 
@@ -44,15 +41,38 @@ export default function Modal({ show, onClose, title, description, children, foo
     document.body.style.userSelect = "";
   };
 
-  const handleOverlayClick = (e) => {
-    if (e.target === e.currentTarget) onClose();
-  };
+  useEffect(() => {
+    if (!isResizing) return;
+    window.addEventListener("mousemove", handleResizeMove);
+    window.addEventListener("mouseup", handleResizeEnd);
+    return () => {
+      window.removeEventListener("mousemove", handleResizeMove);
+      window.removeEventListener("mouseup", handleResizeEnd);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isResizing]);
 
-  // Support both format: "modal-lg" or just "lg"
+  // Esc: only close if the event is targeted inside this dialog's subtree.
+  // A nested modal's capture-phase handler + stopPropagation wins first,
+  // and this guard is a second safety net.
+  useEffect(() => {
+    if (!show) return;
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      const root = modalRef.current;
+      if (root && e.target instanceof Node && root.contains(e.target)) {
+        onClose?.();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [show, onClose]);
+
+  if (!show) return null;
+
   const getSizeClass = () => {
     if (!size) return "";
-    if (size.startsWith("modal-")) return size;
-    return `modal-${size}`;
+    return size.startsWith("modal-") ? size : `modal-${size}`;
   };
 
   const handleResizeStart = (e) => {
@@ -64,36 +84,41 @@ export default function Modal({ show, onClose, title, description, children, foo
     document.body.style.userSelect = "none";
   };
 
-  // "100%" (instead of "none") keeps a dragged width from ever overflowing the overlay on small screens
-  const modalStyle = modalWidth ? { width: `${modalWidth}px`, maxWidth: "100%" } : {};
+  const modalStyle = modalWidth
+    ? { width: `${modalWidth}px`, maxWidth: "100%" }
+    : {};
 
-  // Inline styles
-  // Responsive notes: spacing uses clamp() so it shrinks on phones and is unchanged on large screens,
-  // and widths are capped at 100% of the overlay's content box so the modal never touches the screen edges.
   const styles = {
     overlay: {
       position: "fixed",
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      backgroundColor: "rgba(0, 0, 0, 0.5)",
+      inset: 0,
+      // Nested modal: lighter, cooler scrim so the parent dialog remains
+      // legible behind it — reads as "one level deeper", not a full reset.
+      backgroundColor: nested
+        ? "rgba(15, 23, 42, 0.35)"
+        : "rgba(0, 0, 0, 0.5)",
+      backdropFilter: nested ? "blur(2px)" : "none",
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
-      zIndex: 9999,
-      padding: "clamp(12px, 4vw, 20px)",
+      zIndex: zIndex ?? (nested ? NESTED_Z : BASE_Z),
+      padding: nested
+        ? "clamp(16px, 5vw, 40px)"
+        : "clamp(12px, 4vw, 20px)",
       boxSizing: "border-box",
     },
     modal: {
       backgroundColor: "#fff",
-      borderRadius: "8px",
-      boxShadow: "0 10px 40px rgba(0, 0, 0, 0.2)",
+      borderRadius: nested ? "10px" : "8px",
+      boxShadow: nested
+        ? "0 20px 60px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(15, 23, 42, 0.06)"
+        : "0 10px 40px rgba(0, 0, 0, 0.2)",
       maxWidth: "100%",
-      maxHeight: "90vh",
+      maxHeight: nested ? "85vh" : "90vh",
       display: "flex",
       flexDirection: "column",
-      minWidth: "min(520px, 100%)",
+      // Nested dialog is deliberately a bit narrower — signals "child form"
+      minWidth: nested ? "min(480px, 100%)" : "min(520px, 100%)",
       boxSizing: "border-box",
       width: modalWidth ? undefined : "auto",
       transition: isResizing ? "none" : "width 0.2s ease",
@@ -106,13 +131,10 @@ export default function Modal({ show, onClose, title, description, children, foo
       borderBottom: "1px solid #e5e7eb",
       gap: "16px",
     },
-    headerLeft: {
-      flex: 1,
-      minWidth: 0,
-    },
+    headerLeft: { flex: 1, minWidth: 0 },
     title: {
       margin: 0,
-      fontSize: "18px",
+      fontSize: nested ? "17px" : "18px",
       fontWeight: 600,
       color: "#111827",
       overflowWrap: "anywhere",
@@ -128,29 +150,16 @@ export default function Modal({ show, onClose, title, description, children, foo
       gap: "8px",
       flexShrink: 0,
     },
-    resizeHandle: {
+    iconBtn: {
       background: "none",
       border: "none",
       color: "#9ca3af",
-      cursor: "ew-resize",
       padding: "4px 6px",
       fontSize: "16px",
       borderRadius: "4px",
       display: "flex",
       alignItems: "center",
-      transition: "all 0.2s",
-    },
-    closeButton: {
-      background: "none",
-      border: "none",
-      color: "#9ca3af",
-      cursor: "pointer",
-      padding: "4px 6px",
-      fontSize: "18px",
-      borderRadius: "4px",
-      display: "flex",
-      alignItems: "center",
-      transition: "all 0.2s",
+      transition: "color 0.15s ease, background 0.15s ease",
     },
     body: {
       padding: "clamp(14px, 4vw, 24px)",
@@ -169,23 +178,30 @@ export default function Modal({ show, onClose, title, description, children, foo
     },
   };
 
-  // Size-specific styles (capped at 100% so they never exceed the screen)
   const sizeStyles = {
     "modal-sm": { maxWidth: "min(400px, 100%)" },
     "modal-lg": { maxWidth: "min(800px, 100%)" },
     "modal-xl": { maxWidth: "min(1140px, 100%)" },
     "modal-full": { maxWidth: "100%" },
   };
-
   const sizeStyle = sizeStyles[getSizeClass()] || {};
 
   return (
-    <div style={styles.overlay} onClick={handleOverlayClick}>
-      <div 
+    <div
+      style={styles.overlay}
+      role="presentation"
+      // Backdrop-only close. Only fires when the mousedown STARTED on the
+      // overlay itself (not a child, not a nested dialog, not the panel).
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+    >
+      <div
         ref={modalRef}
         style={{ ...styles.modal, ...sizeStyle, ...modalStyle }}
-        role="dialog" 
+        role="dialog"
         aria-modal="true"
+        onMouseDown={(e) => e.stopPropagation()}
       >
         <div style={styles.header}>
           <div style={styles.headerLeft}>
@@ -193,24 +209,26 @@ export default function Modal({ show, onClose, title, description, children, foo
             {description && <p style={styles.description}>{description}</p>}
           </div>
           <div style={styles.headerActions}>
-            <button 
-              style={styles.resizeHandle}
+            <button
+              type="button"
+              style={{ ...styles.iconBtn, cursor: "ew-resize" }}
               onMouseDown={handleResizeStart}
               title="Drag to resize"
               aria-label="Resize modal"
-              onMouseEnter={(e) => e.currentTarget.style.color = "#111827"}
-              onMouseLeave={(e) => e.currentTarget.style.color = "#9ca3af"}
+              onMouseEnter={(e) => (e.currentTarget.style.color = "#111827")}
+              onMouseLeave={(e) => (e.currentTarget.style.color = "#9ca3af")}
             >
-              <i className="bi bi-arrows-angle-expand"></i>
+              <i className="bi bi-arrows-angle-expand" />
             </button>
-            <button 
-              style={styles.closeButton}
-              onClick={onClose} 
+            <button
+              type="button"
+              style={{ ...styles.iconBtn, cursor: "pointer" }}
+              onClick={onClose}
               aria-label="Close"
-              onMouseEnter={(e) => e.currentTarget.style.color = "#111827"}
-              onMouseLeave={(e) => e.currentTarget.style.color = "#9ca3af"}
+              onMouseEnter={(e) => (e.currentTarget.style.color = "#111827")}
+              onMouseLeave={(e) => (e.currentTarget.style.color = "#9ca3af")}
             >
-              <i className="bi bi-x-lg"></i>
+              <i className="bi bi-x-lg" />
             </button>
           </div>
         </div>

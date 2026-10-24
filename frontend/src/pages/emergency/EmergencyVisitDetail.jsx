@@ -7,12 +7,12 @@ import {
   getEmergencyBilling,
   saveTriageVitals,
   createEmergencyNote,
-  getEmergencyProcedureCatalog,
   orderEmergencyProcedure,
   completeEmergencyProcedure,
-  getMedicines,
   createEmergencyMedicationOrder,
   recordEmergencyMedicationAdministration,
+  orderEmergencyLab,
+  cancelEmergencyLabOrder,
   dischargeHome,
   transferToAdmission,
   emergencyLama,
@@ -25,6 +25,9 @@ import {
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
 import { toast } from "../../context/ToastContext.jsx";
+import MedicineSearch from "../../components/MedicineSearch";
+import EmergencyProcedureSearch from "../../components/EmergencyProcedureSearch";
+import LabTestSearch from "../../components/LabTestSearch";
 
 // ---------------------------------------------------------------------------
 // Flash messages (replaces the old inline red error card)
@@ -41,17 +44,20 @@ const TRIAGE_META = {
   5: { label: "Non-Urgent", badge: "badge-neutral" },
 };
 
-// ---------------------------------------------------------------------------
-// REPORT PDF — EDIT THESE: clinic details shown on the report header/footer
-// (keep identical to the Admission report / receipt so all PDFs are uniform)
-// ---------------------------------------------------------------------------
+const LAB_BADGE = {
+  ORDERED: "badge-warning",
+  COLLECTED: "badge-info",
+  COMPLETED: "badge-success",
+  CANCELLED: "badge-neutral",
+};
+
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
   addressLine1: "P.O BOX 00000-80100, MOMBASA",
   addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke",
-  motto: "YOUR HEALTH, OUR PRIORITY", // "" to hide
+  motto: "YOUR HEALTH, OUR PRIORITY",
   footerName: "Wellness Medical Clinic",
-  poweredBy: "Powered by Medicore (www.medicore.com)", // "" to hide
+  poweredBy: "Powered by Medicore (www.medicore.com)",
 };
 
 const RC_NAVY = [31, 56, 100];
@@ -59,7 +65,6 @@ const RC_GREY = [242, 242, 242];
 const RC_BORDER = [166, 166, 166];
 const RC_BLACK = [0, 0, 0];
 
-// Loads an image URL as a base64 PNG data URL (null if it fails)
 const getImageBase64 = (url) =>
   new Promise((resolve) => {
     if (!url) return resolve(null);
@@ -106,14 +111,22 @@ export default function EmergencyVisitDetail() {
   const [vitals, setVitals] = useState(EMPTY_VITALS);
   const [noteText, setNoteText] = useState("");
 
-  const [procedureCatalog, setProcedureCatalog] = useState([]);
+  // --- Procedure order form (picker itself is <EmergencyProcedureSearch>) ---
   const [selectedProcedure, setSelectedProcedure] = useState("");
+  const [procKey, setProcKey] = useState(0);
   const [procedureNotes, setProcedureNotes] = useState("");
 
-  const [medicines, setMedicines] = useState([]);
-  const [medicinesLoading, setMedicinesLoading] = useState(true);
-  const [medSearch, setMedSearch] = useState("");
+  // --- Lab order form (picker itself is <LabTestSearch>) -------------------
+  // The ED endpoint takes a list, so picked tests collect here before ordering.
+  const [labKey, setLabKey] = useState(0);
+  const [selectedLabs, setSelectedLabs] = useState([]); // [{ id, name, price }]
+  const [labUrgent, setLabUrgent] = useState(true);
+  const [labNotes, setLabNotes] = useState("");
+  const [orderingLabs, setOrderingLabs] = useState(false);
+
+  // --- Medicine order form (picker itself is <MedicineSearch>) -------------
   const [medOrder, setMedOrder] = useState({ medicine: "", dosage: "", route: "IV", quantity: 1 });
+  const [medKey, setMedKey] = useState(0);
 
   const [chargeForm, setChargeForm] = useState({ description: "", amount: "" });
 
@@ -132,15 +145,10 @@ export default function EmergencyVisitDetail() {
   useEffect(() => {
     load();
     loadBilling();
-    loadProcedureCatalog();
-    loadMedicines();
     loadWards();
     loadDoctors();
   }, [id]);
 
-  // `silent` reloads refresh the data in place without swapping the whole
-  // page for the full-screen spinner — so the active tab and anything typed
-  // into other forms stay put after every action.
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
@@ -166,42 +174,6 @@ export default function EmergencyVisitDetail() {
       setBilling(data);
     } catch (err) {
       flashError(err.message);
-    }
-  };
-
-  const loadProcedureCatalog = async () => {
-    try {
-      const data = await getEmergencyProcedureCatalog();
-      setProcedureCatalog(data.results ?? data);
-    } catch (err) {
-      flashError(err.message);
-    }
-  };
-
-  // The medicines endpoint is paginated, so a single call only returns the
-  // first page. Walk every page until the whole catalogue is loaded, so the
-  // picker always has every medicine (1,000 or 2,000+ is fine).
-  const loadMedicines = async () => {
-    setMedicinesLoading(true);
-    try {
-      const byId = new Map();
-      let page = 1;
-      // hard cap guards against a misbehaving API looping forever
-      while (page <= 500) {
-        const data = await getMedicines({ page, page_size: 500 });
-        const batch = data.results ?? data;
-        batch.forEach((m) => byId.set(m.id, m));
-        if (!data.results || !data.next) break;
-        page += 1;
-      }
-      const all = Array.from(byId.values()).sort((a, b) =>
-        (a.name || "").localeCompare(b.name || "")
-      );
-      setMedicines(all);
-    } catch (err) {
-      flashError(err.message);
-    } finally {
-      setMedicinesLoading(false);
     }
   };
 
@@ -257,11 +229,20 @@ export default function EmergencyVisitDetail() {
     }
   };
 
+  // --- Procedure: pick from <EmergencyProcedureSearch> ---------------------
+  const handleProcedurePicked = (p) => setSelectedProcedure(p.id);
+  const handleProcedureCleared = () => setSelectedProcedure("");
+
   const submitProcedure = async (e) => {
     e.preventDefault();
+    if (!selectedProcedure) {
+      flashError("Please pick a procedure from the list.");
+      return;
+    }
     try {
       await orderEmergencyProcedure(id, { procedure: selectedProcedure, notes: procedureNotes });
       setSelectedProcedure("");
+      setProcKey((k) => k + 1); // clears the picker
       setProcedureNotes("");
       flashSuccess("Procedure ordered and added to the bill");
       load(true);
@@ -281,9 +262,72 @@ export default function EmergencyVisitDetail() {
     }
   };
 
+  // --- Lab: pick from <LabTestSearch>, collect, then order in one call -----
+  const handleLabPicked = (t) => {
+    setSelectedLabs((prev) =>
+      prev.some((x) => x.id === t.id) ? prev : [...prev, { id: t.id, name: t.name, price: t.price }]
+    );
+    setLabKey((k) => k + 1); // clears the picker so the next test can be added
+  };
+
+  const removeLab = (testId) => setSelectedLabs((prev) => prev.filter((x) => x.id !== testId));
+
+  const submitLabOrder = async (e) => {
+    e.preventDefault();
+    if (selectedLabs.length === 0) {
+      flashError("Pick at least one lab test from the list.");
+      return;
+    }
+    setOrderingLabs(true);
+    try {
+      await orderEmergencyLab(id, {
+        tests: selectedLabs.map((t) => t.id),
+        is_urgent: labUrgent,
+        clinical_notes: labNotes,
+      });
+      setSelectedLabs([]);
+      setLabNotes("");
+      setLabKey((k) => k + 1);
+      flashSuccess("Lab tests ordered and added to the bill");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    } finally {
+      setOrderingLabs(false);
+    }
+  };
+
+  const handleCancelLab = async (orderId) => {
+    if (!window.confirm("Cancel this lab order?")) return;
+    try {
+      await cancelEmergencyLabOrder(orderId);
+      flashSuccess("Lab order cancelled");
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message);
+    }
+  };
+
+  // --- Medicine: pick from <MedicineSearch> --------------------------------
+  const handleMedicinePicked = (m) => {
+    setMedOrder((p) => ({ ...p, medicine: m.id }));
+  };
+  const handleMedicineCleared = () => {
+    setMedOrder((p) => ({ ...p, medicine: "" }));
+  };
+  const handleMedicineUpdated = () => {
+    load(true);
+  };
+
   const handleMedOrderChange = (f) => (e) => setMedOrder((p) => ({ ...p, [f]: e.target.value }));
   const submitMedOrder = async (e) => {
     e.preventDefault();
+    if (!medOrder.medicine) {
+      flashError("Please pick a medicine from the list.");
+      return;
+    }
     try {
       await createEmergencyMedicationOrder({
         emergency_visit: id,
@@ -291,7 +335,7 @@ export default function EmergencyVisitDetail() {
         quantity: Number(medOrder.quantity) || 1,
       });
       setMedOrder({ medicine: "", dosage: "", route: "IV", quantity: 1 });
-      setMedSearch("");
+      setMedKey((k) => k + 1);
       flashSuccess("Medication ordered");
       load(true);
     } catch (err) {
@@ -389,10 +433,6 @@ export default function EmergencyVisitDetail() {
     else navigate("/billing/payments");
   };
 
-  // Payment is NOT required to receive any service or to be discharged. An
-  // unpaid balance simply stays on the patient's account (shown below) and is
-  // settled later — in full, in installments, or with a discount/waiver — via
-  // Bulk Payment.
   const hasOutstandingBalance = Number(billing?.balance || 0) > 0;
 
   const getStatusLabel = (status) => {
@@ -407,11 +447,6 @@ export default function EmergencyVisitDetail() {
     return labelMap[status] || status;
   };
 
-  /**
-   * Generates the Emergency Visit Report PDF in the clinic format (same look as
-   * the receipt and the Admission report): header, title, info grid,
-   * tabulated sections, stamp + signatures, and a footer on every page.
-   */
   const generateEmergencyReportPdf = async (visit, billingData) => {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const pageWidth = doc.internal.pageSize.getWidth();
@@ -424,7 +459,6 @@ export default function EmergencyVisitDetail() {
     const base64Logo = await getImageBase64(medicoreLogo);
     const triage = TRIAGE_META[visit.triage_level] || { label: "—" };
 
-    // --- Header: logo left, clinic details centred ---
     if (base64Logo) {
       try {
         const props = doc.getImageProperties(base64Logo);
@@ -470,13 +504,11 @@ export default function EmergencyVisitDetail() {
     doc.setLineWidth(0.6);
     doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
 
-    // --- Title ---
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
     doc.setTextColor(...RC_NAVY);
     doc.text("EMERGENCY VISIT REPORT", pageWidth / 2, 31, { align: "center" });
 
-    // --- Visit no + arrival date ---
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(...RC_BLACK);
@@ -488,7 +520,6 @@ export default function EmergencyVisitDetail() {
       { align: "right" }
     );
 
-    // Shared table styling (same as receipt / admission report)
     const gridStyles = {
       font: "helvetica",
       fontSize: 7.5,
@@ -514,7 +545,6 @@ export default function EmergencyVisitDetail() {
       return y + 2.5;
     };
 
-    // --- 1. Patient & visit summary ---
     let y = sectionTitle("1. Patient & Visit Summary", 42);
     const valueW = (contentWidth - 60) / 2;
     autoTable(doc, {
@@ -540,7 +570,6 @@ export default function EmergencyVisitDetail() {
     });
     y = doc.lastAutoTable.finalY + 6;
 
-    // --- 2. Financial & billing summary ---
     y = sectionTitle("2. Financial & Billing Summary", y);
     const bw = (contentWidth - 3 * 28) / 3;
     autoTable(doc, {
@@ -591,7 +620,6 @@ export default function EmergencyVisitDetail() {
       y += 4;
     }
 
-    // Reusable table-section renderer for the remaining clinical sections
     const renderTableSection = (title, head, rows, emptyLabel, columnStyles = {}) => {
       y = sectionTitle(title, y);
       if (rows.length > 0) {
@@ -616,7 +644,6 @@ export default function EmergencyVisitDetail() {
       }
     };
 
-    // --- 3. Triage vitals ---
     renderTableSection(
       "3. Triage Vitals",
       ["Recorded At", "BP (mmHg)", "Temp (°C)", "Pulse (bpm)", "SpO2 (%)", "GCS", "Pain"],
@@ -632,7 +659,6 @@ export default function EmergencyVisitDetail() {
       "No vitals recorded."
     );
 
-    // --- 4. Clinical notes ---
     renderTableSection(
       "4. Clinical Notes",
       ["Date / Time", "Author", "Note"],
@@ -641,7 +667,6 @@ export default function EmergencyVisitDetail() {
       { 2: { cellWidth: 100 } }
     );
 
-    // --- 5. Ordered procedures ---
     renderTableSection(
       "5. Ordered Procedures",
       ["Procedure", "Notes", "Status"],
@@ -649,7 +674,6 @@ export default function EmergencyVisitDetail() {
       "No procedures recorded."
     );
 
-    // --- 6. Medication orders ---
     renderTableSection(
       "6. Medication Orders",
       ["Medicine", "Dosage", "Route", "Qty", "Status"],
@@ -663,7 +687,19 @@ export default function EmergencyVisitDetail() {
       "No medication orders recorded."
     );
 
-    // --- Sign-off block: stamp + signatures (kept together) ---
+    renderTableSection(
+      "7. Laboratory",
+      ["Test", "Priority", "Status", "Result"],
+      (visit.lab_orders || []).map((o) => [
+        o.test_name || "-",
+        o.is_urgent ? "STAT" : "Routine",
+        o.status || "-",
+        o.result ? o.result.result_text || "See attached file" : "Pending",
+      ]),
+      "No lab tests ordered.",
+      { 3: { cellWidth: 70 } }
+    );
+
     const blockHeight = 42;
     if (y + blockHeight > footerLineY - 2) {
       doc.addPage();
@@ -704,7 +740,6 @@ export default function EmergencyVisitDetail() {
     doc.text("Date:", pageWidth / 2 + 3, sigY);
     doc.line(pageWidth / 2 + 3, sigY + 6, pageWidth - marginX, sigY + 6);
 
-    // ---- FOOTER on every page ----
     const totalPages = doc.internal.getNumberOfPages();
     for (let p = 1; p <= totalPages; p++) {
       doc.setPage(p);
@@ -760,7 +795,6 @@ export default function EmergencyVisitDetail() {
     );
   }
 
-  // Initial load failed (a flash message already explained why)
   if (!ed) {
     return (
       <div className="card">
@@ -781,22 +815,6 @@ export default function EmergencyVisitDetail() {
 
   const isActive = ed.status === "IN_ED";
 
-  // Medicine picker: filter the FULL catalogue by name / generic name. The
-  // currently selected medicine is always kept in the list so the dropdown
-  // never loses its value while the search box is being typed in.
-  const medSearchTerm = medSearch.trim().toLowerCase();
-  let filteredMedicines = medSearchTerm
-    ? medicines.filter(
-        (m) =>
-          (m.name || "").toLowerCase().includes(medSearchTerm) ||
-          (m.generic_name || "").toLowerCase().includes(medSearchTerm)
-      )
-    : medicines;
-  if (medOrder.medicine && !filteredMedicines.some((m) => m.id === medOrder.medicine)) {
-    const selectedMed = medicines.find((m) => m.id === medOrder.medicine);
-    if (selectedMed) filteredMedicines = [selectedMed, ...filteredMedicines];
-  }
-
   const getStatusBadge = (status) => {
     const statusMap = {
       IN_ED: "badge-primary",
@@ -815,18 +833,18 @@ export default function EmergencyVisitDetail() {
   const vitalsList = ed.vitals || [];
   const notesList = ed.notes || [];
   const proceduresList = ed.procedures || [];
+  const labOrdersList = ed.lab_orders || [];
   const medOrdersList = ed.medication_orders || [];
 
-  // ---- Tabs (right-hand 8 columns) ----
   const tabs = [
     { key: "vitals", label: "Vitals", icon: "bi-heart-pulse", count: vitalsList.length },
     { key: "notes", label: "Notes", icon: "bi-file-text", count: notesList.length },
     { key: "procedures", label: "Procedures", icon: "bi-scissors", count: proceduresList.length },
+    { key: "labs", label: "Lab", icon: "bi-droplet", count: labOrdersList.length },
     { key: "medications", label: "Medications", icon: "bi-capsule", count: medOrdersList.length },
     { key: "billing", label: "Billing", icon: "bi-currency-dollar", alert: hasOutstandingBalance },
     ...(isActive ? [{ key: "disposition", label: "Disposition", icon: "bi-door-open" }] : []),
   ];
-  // If the visit closes while on the Disposition tab, fall back gracefully.
   const currentTab = tabs.some((t) => t.key === activeTab) ? activeTab : "vitals";
 
   return (
@@ -891,6 +909,27 @@ export default function EmergencyVisitDetail() {
         .ed-row__label { color: var(--text-muted, #6b7280); }
         .ed-row__value { font-weight: 600; text-align: right; }
         .ed-scroll { max-height: 360px; overflow-y: auto; }
+        .ed-chips { display: flex; flex-wrap: wrap; gap: var(--space-2, 0.5rem); margin-top: var(--space-2, 0.5rem); }
+        .ed-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 6px 4px 10px;
+          border: 1px solid var(--border, #e5e7eb);
+          border-radius: 999px;
+          background: var(--surface-muted, #f3f4f6);
+          font-size: 0.8125rem;
+        }
+        .ed-chip__remove {
+          border: none;
+          background: none;
+          cursor: pointer;
+          padding: 0 4px;
+          font-size: 1rem;
+          line-height: 1;
+          color: var(--text-muted, #6b7280);
+        }
+        .ed-chip__remove:hover { color: var(--danger, #dc2626); }
         @media (max-width: 992px) {
           .ed-side, .ed-main { grid-column: span 12; }
         }
@@ -919,9 +958,6 @@ export default function EmergencyVisitDetail() {
       </div>
 
       <div className="ed-layout">
-        {/* =============================================================
-            LEFT — 4 columns: patient summary + billing snapshot
-            ============================================================= */}
         <aside className="ed-side">
           <div className="card">
             <div className="card-body">
@@ -1054,9 +1090,6 @@ export default function EmergencyVisitDetail() {
           </div>
         </aside>
 
-        {/* =============================================================
-            RIGHT — 8 columns: tabbed workspace
-            ============================================================= */}
         <section className="ed-main">
           <div className="card">
             <div className="ed-tabs" role="tablist">
@@ -1262,23 +1295,30 @@ export default function EmergencyVisitDetail() {
                 <>
                   {isActive && (
                     <form onSubmit={submitProcedure} style={{ marginBottom: "var(--space-4)" }}>
-                      <div className="field-row">
-                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
-                          <select
-                            className="select"
-                            value={selectedProcedure}
-                            onChange={(e) => setSelectedProcedure(e.target.value)}
+                      <div
+                        className="field-row"
+                        style={{
+                          display: "flex",
+                          gap: "var(--space-2)",
+                          alignItems: "flex-start",
+                          flexWrap: "nowrap",
+                        }}
+                      >
+                        {/* Click to browse every ED procedure, type to search,
+                            or add a missing one from the pop-up. */}
+                        <div style={{ flex: "2 1 0", minWidth: 0 }}>
+                          <EmergencyProcedureSearch
+                            key={procKey}
+                            id={`ed-proc-${id}`}
+                            label=""
                             required
-                          >
-                            <option value="">Select procedure</option>
-                            {procedureCatalog.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} (KES {p.price})
-                              </option>
-                            ))}
-                          </select>
+                            placeholder="Click to browse or search procedures..."
+                            onSelect={handleProcedurePicked}
+                            onClear={handleProcedureCleared}
+                          />
                         </div>
-                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+
+                        <div className="field" style={{ marginBottom: 0, flex: "1 1 0" }}>
                           <input
                             type="text"
                             className="input"
@@ -1287,8 +1327,9 @@ export default function EmergencyVisitDetail() {
                             onChange={(e) => setProcedureNotes(e.target.value)}
                           />
                         </div>
-                        <div className="field" style={{ marginBottom: 0 }}>
-                          <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 auto" }}>
+                          <button type="submit" className="btn btn-primary">
                             <i className="bi bi-plus-circle me-1"></i> Order
                           </button>
                         </div>
@@ -1336,46 +1377,176 @@ export default function EmergencyVisitDetail() {
                 </>
               )}
 
+              {/* --------------------------- LAB --------------------------- */}
+              {currentTab === "labs" && (
+                <>
+                  {isActive && (
+                    <form onSubmit={submitLabOrder} style={{ marginBottom: "var(--space-4)" }}>
+                      {/* Click to browse every lab test, type to search, or add
+                          a missing one from the pop-up. Each pick is added to
+                          the list below; the picker clears for the next test. */}
+                      <LabTestSearch
+                        key={labKey}
+                        id={`ed-lab-${id}`}
+                        label=""
+                        placeholder="Click to browse or search lab tests..."
+                        onSelect={handleLabPicked}
+                      />
+
+                      {selectedLabs.length > 0 && (
+                        <div className="ed-chips">
+                          {selectedLabs.map((t) => (
+                            <span key={t.id} className="ed-chip">
+                              {t.name}
+                              {t.price != null && t.price !== "" && (
+                                <span className="text-muted"> · {formatCurrency(t.price)}</span>
+                              )}
+                              <button
+                                type="button"
+                                className="ed-chip__remove"
+                                onClick={() => removeLab(t.id)}
+                                aria-label={`Remove ${t.name}`}
+                                title="Remove"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className="field-row"
+                        style={{
+                          display: "flex",
+                          gap: "var(--space-3)",
+                          alignItems: "center",
+                          marginTop: "var(--space-3)",
+                        }}
+                      >
+                        <div className="field" style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Clinical notes / indication (optional)"
+                            maxLength={255}
+                            value={labNotes}
+                            onChange={(e) => setLabNotes(e.target.value)}
+                          />
+                        </div>
+                        <label
+                          className="text-sm"
+                          style={{ display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={labUrgent}
+                            onChange={(e) => setLabUrgent(e.target.checked)}
+                          />
+                          Urgent (STAT)
+                        </label>
+                        <button
+                          type="submit"
+                          className="btn btn-primary"
+                          disabled={orderingLabs || selectedLabs.length === 0}
+                        >
+                          {orderingLabs ? (
+                            <span className="spinner-border spinner-border-sm" />
+                          ) : (
+                            <i className="bi bi-plus-circle me-1"></i>
+                          )}{" "}
+                          Order{selectedLabs.length > 0 ? ` (${selectedLabs.length})` : ""}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {labOrdersList.length === 0 ? (
+                    <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
+                      No lab tests ordered
+                    </div>
+                  ) : (
+                    <div className="rx-list ed-scroll">
+                      {labOrdersList.map((o) => (
+                        <div key={o.id} className="rx-item">
+                          <div style={{ minWidth: 0 }}>
+                            <div className="rx-item__name">
+                              {o.test_name}{" "}
+                              {o.is_urgent && <span className="badge badge-danger">STAT</span>}
+                            </div>
+                            <div className="rx-item__detail">
+                              {o.clinical_notes || "—"} • {formatCurrency(o.test_price)}
+                              {o.invoice_status && o.invoice_status !== "PAID" && (
+                                <span className="text-muted"> • {o.invoice_status}</span>
+                              )}
+                            </div>
+                            {o.result && (
+                              <div className="text-sm" style={{ marginTop: 4 }}>
+                                <strong>Result:</strong> {o.result.result_text || "See attached file"}
+                                {o.result.result_file && (
+                                  <>
+                                    {" "}
+                                    <a href={o.result.result_file} target="_blank" rel="noopener noreferrer">
+                                      <i className="bi bi-paperclip"></i> File
+                                    </a>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex gap-2 align-items-center">
+                            <span className={`badge ${LAB_BADGE[o.status] || "badge-neutral"}`}>
+                              <span className="badge-dot"></span>
+                              {o.status}
+                            </span>
+                            {isActive && o.status === "ORDERED" && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => handleCancelLab(o.id)}
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
               {/* ----------------------- MEDICATIONS ---------------------- */}
               {currentTab === "medications" && (
                 <>
                   {isActive && (
                     <form onSubmit={submitMedOrder} style={{ marginBottom: "var(--space-4)" }}>
-                      <div className="field-row">
-                        <div className="field" style={{ marginBottom: 0, flex: 2 }}>
-                          <input
-                            type="text"
-                            className="input"
-                            placeholder={
-                              medicinesLoading
-                                ? "Loading all medicines..."
-                                : `Search all ${medicines.length} medicines by name...`
-                            }
-                            value={medSearch}
-                            onChange={(e) => setMedSearch(e.target.value)}
-                            style={{ marginBottom: "var(--space-2)" }}
-                          />
-                          <select
-                            className="select"
-                            value={medOrder.medicine}
-                            onChange={handleMedOrderChange("medicine")}
+                      <div
+                        className="field-row"
+                        style={{
+                          display: "flex",
+                          gap: "var(--space-2)",
+                          alignItems: "flex-start",
+                          flexWrap: "nowrap",
+                        }}
+                      >
+                        {/* Big medicine search — click to browse every medicine,
+                            type to narrow, or add a missing one from the pop-up. */}
+                        <div style={{ flex: "4 1 0", minWidth: 0 }}>
+                          <MedicineSearch
+                            key={medKey}
+                            id={`ed-med-${id}`}
+                            label=""
                             required
-                          >
-                            <option value="">
-                              {medicinesLoading
-                                ? "Loading medicines..."
-                                : `Select medicine (${filteredMedicines.length} shown)`}
-                            </option>
-                            {filteredMedicines.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.name}
-                                {m.generic_name ? ` (${m.generic_name})` : ""}
-                                {m.current_stock !== undefined ? ` — stock: ${m.current_stock}` : ""}
-                              </option>
-                            ))}
-                          </select>
+                            placeholder="Click to browse or search medicine..."
+                            onSelect={handleMedicinePicked}
+                            onClear={handleMedicineCleared}
+                            onMedicineUpdated={handleMedicineUpdated}
+                          />
                         </div>
-                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+
+                        {/* Dosage — narrower */}
+                        <div className="field" style={{ marginBottom: 0, flex: "1 1 0", maxWidth: 140 }}>
                           <input
                             type="text"
                             className="input"
@@ -1385,7 +1556,9 @@ export default function EmergencyVisitDetail() {
                             required
                           />
                         </div>
-                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+
+                        {/* Route — fixed-ish */}
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 110px" }}>
                           <select
                             className="select"
                             value={medOrder.route}
@@ -1398,7 +1571,9 @@ export default function EmergencyVisitDetail() {
                             <option value="OTHER">Other</option>
                           </select>
                         </div>
-                        <div className="field" style={{ marginBottom: 0, flex: 1 }}>
+
+                        {/* Qty — small */}
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 90px" }}>
                           <input
                             type="number"
                             className="input"
@@ -1409,8 +1584,10 @@ export default function EmergencyVisitDetail() {
                             required
                           />
                         </div>
-                        <div className="field" style={{ marginBottom: 0 }}>
-                          <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
+
+                        {/* Order button */}
+                        <div className="field" style={{ marginBottom: 0, flex: "0 0 auto" }}>
+                          <button type="submit" className="btn btn-primary">
                             <i className="bi bi-plus-circle me-1"></i> Order
                           </button>
                         </div>
@@ -1610,7 +1787,6 @@ export default function EmergencyVisitDetail() {
                     />
                   </div>
 
-                  {/* Informational only — an unpaid balance no longer blocks discharge */}
                   {hasOutstandingBalance && (
                     <div
                       className="alert"
@@ -1693,7 +1869,7 @@ export default function EmergencyVisitDetail() {
                         </select>
                       </div>
                     </div>
-                    <div className="field" style={{ marginBottom: "var(--space-3)" }}>
+                    <div className="field" style={{ marginBottom: "var(--space-3)" , marginTop: "12px" }}>
                       <textarea
                         className="textarea"
                         placeholder="Admission diagnosis"

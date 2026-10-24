@@ -155,9 +155,13 @@ export const getPatient = (id) => unwrap(client.get(`/patients/${id}/`));
 export const createPatient = (payload) => unwrap(client.post("/patients/", payload));
 export const updatePatient = (id, payload) => unwrap(client.patch(`/patients/${id}/`, payload));
 export const deletePatient = (id) => unwrap(client.delete(`/patients/${id}/`));
-export const searchPatient = (query) => unwrap(client.get(`/patients/search/${qs({ q: query })}`));
+export const searchPatient = (query, { browse = false } = {}) =>
+  unwrap(client.get(`/patients/search/${qs({ q: query, browse: browse ? "true" : undefined })}`));
 export const getPatientVisits = (id) => unwrap(client.get(`/patients/${id}/visits/`));
 export const getPatientSummary = (id) => unwrap(client.get(`/patients/${id}/summary/`));
+export const getFollowUpStatus = (patientId) => unwrap(client.get(`/patients/${patientId}/follow-up-status/`));
+export const getPatientConsultationHistory = (patientId, params) =>
+  unwrap(client.get(`/patients/${patientId}/consultation-history/${qs(params)}`));
 
 export const createAllergy = (payload) => unwrap(client.post("/allergies/", payload));
 export const deleteAllergy = (id) => unwrap(client.delete(`/allergies/${id}/`));
@@ -219,12 +223,15 @@ export const deleteConsultation = (id) => unwrap(client.delete(`/consultations/$
 export const addDiagnosis = (id, payload) => unwrap(client.post(`/consultations/${id}/add-diagnosis/`, payload));
 export const pauseConsultation = (id, payload) => unwrap(client.post(`/consultations/${id}/pause/`, payload));
 export const resumeConsultation = (id) => unwrap(client.post(`/consultations/${id}/resume/`));
-export const completeConsultation = (id) => unwrap(client.post(`/consultations/${id}/complete/`));
+export const completeConsultation = (id, payload = {}) => unwrap(client.post(`/consultations/${id}/complete/`, payload));
 
 export const getPrescriptions = (params) => unwrap(client.get(`/prescriptions/${qs(params)}`));
 export const createPrescription = (payload) => unwrap(client.post("/prescriptions/", payload));
-export const searchMedicines = (query) => unwrap(client.get(`/medicines/autocomplete/${qs({ q: query })}`));
-
+export const searchMedicines = (query, { includeHidden = false } = {}) =>
+  unwrap(client.get(`/medicines/autocomplete/${qs({ q: query, include_hidden: includeHidden ? "true" : undefined })}`));
+export const quickAddMedicine = (payload) => unwrap(client.post("/medicines/quick-add/", payload));
+export const getMedicineBranchStock = (id) => unwrap(client.get(`/medicines/${id}/branch-stock/`));
+export const setMedicineStock = (id, payload) => unwrap(client.post(`/medicines/${id}/set-stock/`, payload));
 // ===========================================================================
 // LABORATORY
 // ===========================================================================
@@ -351,7 +358,8 @@ export const orderProcedureForAdmission = (admissionId, payload) => unwrap(clien
 export const getProcedureCatalog = (params) => unwrap(client.get(`/procedure-catalog/${qs(params)}`));
 export const getInpatientProcedures = (params) => unwrap(client.get(`/inpatient-procedures/${qs(params)}`));
 export const completeProcedure = (id) => unwrap(client.post(`/inpatient-procedures/${id}/complete/`));
-
+export const searchProcedures = (query) => unwrap(client.get(`/procedure-catalog/autocomplete/${qs({ q: query })}`));
+export const quickAddProcedure = (payload) => unwrap(client.post("/procedure-catalog/quick-add/", payload));
 
 // ===========================================================================
 // MATERNAL & CHILD HEALTH (MCH)
@@ -413,12 +421,26 @@ export const createEmergencyNote = (payload) => unwrap(client.post("/emergency-n
 
 export const getEmergencyProcedureCatalog = (params) => unwrap(client.get(`/emergency-procedure-catalog/${qs(params)}`));
 export const completeEmergencyProcedure = (id) => unwrap(client.post(`/emergency-procedures/${id}/complete/`));
+export const searchEmergencyProcedures = (query) =>
+  unwrap(client.get(`/emergency-procedure-catalog/autocomplete/${qs({ q: query })}`));
+export const quickAddEmergencyProcedure = (payload) =>
+  unwrap(client.post("/emergency-procedure-catalog/quick-add/", payload));
 
 export const getEmergencyMedicationOrders = (params) => unwrap(client.get(`/emergency-medication-orders/${qs(params)}`));
 export const createEmergencyMedicationOrder = (payload) => unwrap(client.post("/emergency-medication-orders/", payload));
 export const recordEmergencyMedicationAdministration = (payload) => unwrap(client.post("/emergency-medication-administrations/", payload));
 
 
+
+export const orderEmergencyLab = (id, payload) => unwrap(client.post(`/emergency-visits/${id}/order-lab/`, payload));
+export const getEmergencyLabOrders = (params) => unwrap(client.get(`/emergency-lab-orders/${qs(params)}`));
+export const getPendingEmergencyLabOrders = () => unwrap(client.get("/emergency-lab-orders/pending/"));
+export const collectEmergencyLabOrder = (id) => unwrap(client.post(`/emergency-lab-orders/${id}/collect/`));
+export const cancelEmergencyLabOrder = (id) => unwrap(client.post(`/emergency-lab-orders/${id}/cancel/`));
+export const enterEmergencyLabResult = (id, payload) => {
+  const form = toFormData(payload);
+  return unwrap(client.post(`/emergency-lab-orders/${id}/enter-result/`, form, { headers: { "Content-Type": "multipart/form-data" } }));
+};
 // ===========================================================================
 // INSURANCE / SHA
 // ===========================================================================
@@ -860,6 +882,9 @@ export const verifyDiagnosisCoding = (id) => unwrap(client.post(`/icd-coding-rev
 export const correctDiagnosisCoding = (id, payload) => unwrap(client.post(`/icd-coding-review/${id}/correct/`, payload));
 export const searchICD10Codes = (search) => unwrap(client.get(`/icd10/${qs({ search })}`));
 
+export const searchLabTests = (query, { includeHidden = false } = {}) =>
+  unwrap(client.get(`/lab-tests-catalog/autocomplete/${qs({ q: query, include_hidden: includeHidden ? "true" : undefined })}`));
+export const quickAddLabTest = (payload) => unwrap(client.post("/lab-tests-catalog/quick-add/", payload));
 
 // ===========================================================================
 // BIOMEDICAL ENGINEERING

@@ -1,15 +1,19 @@
+// src/pages/pharmacy/Pharmacy.jsx
 import { useEffect, useState } from "react";
 import {
   getPrescriptions, prepareDispense, getPendingCompletionDispenses,
   completeDispense, getDispenses,
 } from "../../services/api";
+import LoadingSpinner from "../../components/LoadingSpinner";
+import Modal from "../../components/Modal";
+import PatientConsultationHistory, { PatientHistoryButton } from "../../components/PatientConsultationHistory";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 
 const TABS = [
-  { key: "pending", label: "Pending Prescriptions" },
-  { key: "awaiting", label: "Awaiting Payment" },
-  { key: "ready", label: "Ready to Complete" },
-  { key: "history", label: "Dispense History" },
+  { key: "pending", label: "Pending Prescriptions", icon: "bi-capsule" },
+  { key: "awaiting", label: "Awaiting Payment", icon: "bi-credit-card" },
+  { key: "ready", label: "Ready to Complete", icon: "bi-check-circle" },
+  { key: "history", label: "Dispense History", icon: "bi-clock-history" },
 ];
 
 export default function Pharmacy() {
@@ -25,8 +29,10 @@ export default function Pharmacy() {
 
   const [prepareForm, setPrepareForm] = useState({});
   const [preparingId, setPreparingId] = useState(null);
+  const [preparingPrescription, setPreparingPrescription] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [completingId, setCompletingId] = useState(null);
+  const [showPatientHistory, setShowPatientHistory] = useState(false);
 
   useEffect(() => {
     loadAll();
@@ -57,9 +63,18 @@ export default function Pharmacy() {
     }
   };
 
-  const openPrepareForm = (prescriptionId) => {
-    setPreparingId(prescriptionId);
+  const openPrepareForm = (prescription) => {
+    setPreparingId(prescription.id);
+    setPreparingPrescription(prescription);
     setPrepareForm({ quantity_dispensed: 1, payment_method: "CASH" });
+    setShowPatientHistory(false);
+  };
+
+  const closePrepareForm = () => {
+    setPreparingId(null);
+    setPreparingPrescription(null);
+    setPrepareForm({});
+    setShowPatientHistory(false);
   };
 
   const handlePrepareChange = (field) => (e) => {
@@ -76,8 +91,7 @@ export default function Pharmacy() {
         quantity_dispensed: Number(prepareForm.quantity_dispensed),
         payment_method: prepareForm.payment_method,
       });
-      setPreparingId(null);
-      setPrepareForm({});
+      closePrepareForm();
       loadAll();
     } catch (err) {
       setError(err.message);
@@ -109,17 +123,70 @@ export default function Pharmacy() {
     return statusMap[status] || "badge-neutral";
   };
 
-  if (loading) {
-    return (
-      <div className="loading-screen">
-        <div className="spinner spinner-lg"></div>
-        <span className="loading-screen__label">Loading pharmacy...</span>
-      </div>
-    );
-  }
+  if (loading) return <LoadingSpinner />;
+
+  const tabCounts = {
+    pending: prescriptions.length,
+    awaiting: awaitingPayment.length,
+    ready: readyToComplete.length,
+    history: 0,
+  };
 
   return (
     <>
+      <style>{`
+        .ed-tabs {
+          display: flex;
+          gap: 2px;
+          overflow-x: auto;
+          border-bottom: 1px solid var(--border, #e5e7eb);
+          padding: 0 var(--space-3, 0.75rem);
+        }
+        .ed-tab {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 12px 14px;
+          background: none;
+          border: none;
+          border-bottom: 2px solid transparent;
+          margin-bottom: -1px;
+          color: var(--text-muted, #6b7280);
+          font-size: 0.875rem;
+          font-weight: 500;
+          white-space: nowrap;
+          cursor: pointer;
+        }
+        .ed-tab:hover { color: var(--text, #111827); }
+        .ed-tab.is-active {
+          color: var(--primary, #2563eb);
+          border-bottom-color: var(--primary, #2563eb);
+          font-weight: 600;
+        }
+        .ed-tab__count {
+          min-width: 18px;
+          padding: 0 6px;
+          border-radius: 999px;
+          background: var(--surface-muted, #f3f4f6);
+          font-size: 0.7rem;
+          line-height: 18px;
+          text-align: center;
+        }
+        .ed-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: var(--space-3, 0.75rem);
+          padding: 8px 0;
+          border-bottom: 1px solid var(--border, #e5e7eb);
+          font-size: 0.875rem;
+        }
+        .ed-row:last-child { border-bottom: none; }
+        .ed-row__label { color: var(--text-muted, #6b7280); }
+        .ed-row__value { font-weight: 600; text-align: right; }
+        .ph-hint { margin-bottom: var(--space-3, 0.75rem); }
+      `}</style>
+
       <div className="page-header">
         <div>
           <div className="page-eyebrow">Pharmacy</div>
@@ -128,7 +195,7 @@ export default function Pharmacy() {
         </div>
         <div className="page-header__actions">
           <button className="btn btn-secondary" onClick={loadAll}>
-            <i className="bi bi-arrow-clockwise  me-1"></i> Refresh
+            <i className="bi bi-arrow-clockwise me-1"></i> Refresh
           </button>
         </div>
       </div>
@@ -137,54 +204,53 @@ export default function Pharmacy() {
         <div className="card" style={{ marginBottom: "var(--space-4)", borderColor: "var(--danger)", background: "var(--danger-soft)" }}>
           <div className="card-body">
             <div className="text-danger">
-              <i className="bi bi-exclamation-circle  me-1"></i> {error}
+              <i className="bi bi-exclamation-circle me-1"></i> {error}
             </div>
           </div>
         </div>
       )}
 
       <div className="card">
-        <div className="card-header" style={{ padding: 0 }}>
-          <div className="tabs" style={{ padding: "0 var(--space-4)" }}>
-            {TABS.map((tab) => (
+        <div className="ed-tabs" role="tablist">
+          {TABS.map((tab) => {
+            const count = tabCounts[tab.key];
+            return (
               <button
                 key={tab.key}
                 type="button"
-                className={`tabs__item ${activeTab === tab.key ? "is-active" : ""}`}
+                role="tab"
+                aria-selected={activeTab === tab.key}
+                className={`ed-tab ${activeTab === tab.key ? "is-active" : ""}`}
                 onClick={() => setActiveTab(tab.key)}
               >
+                <i className={`bi ${tab.icon}`}></i>
                 {tab.label}
-                {tab.key === "pending" && prescriptions.length > 0 && (
-                  <span className="pill-count">{prescriptions.length}</span>
-                )}
-                {tab.key === "awaiting" && awaitingPayment.length > 0 && (
-                  <span className="pill-count">{awaitingPayment.length}</span>
-                )}
-                {tab.key === "ready" && readyToComplete.length > 0 && (
-                  <span className="pill-count">{readyToComplete.length}</span>
+                {typeof count === "number" && count > 0 && (
+                  <span className="ed-tab__count">{count}</span>
                 )}
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
+
         <div className="card-body">
           {/* Pending Prescriptions */}
           {activeTab === "pending" && (
-            <div className="tab-content">
-              <div className="flex items-center gap-3 flex-wrap" style={{ marginBottom: "var(--space-2)" }}>
-                <h5 className="card-title" style={{ marginBottom: 0 }}>
+            <>
+              <div className="flex items-center justify-between" style={{ marginBottom: "var(--space-2)" }}>
+                <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
                   Pending Prescriptions ({prescriptions.length})
-                </h5>
+                </h6>
               </div>
-              <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
-                <i className="bi bi-info-circle  me-1"></i>
+              <div className="text-sm text-muted ph-hint">
+                <i className="bi bi-info-circle me-1"></i>
                 Select a payment method before preparing — the invoice raised will use the price matching
                 that method (cash/M-Pesa/card vs insurance). Stock is <strong>not</strong> deducted at this step.
               </div>
               {prescriptions.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-state__icon">
-                    <i className="bi bi-capsule"></i>
+                    <i className="bi bi-capsule" style={{ fontSize: "1.5rem" }}></i>
                   </div>
                   <h3 className="empty-state__title">No pending prescriptions</h3>
                   <p className="empty-state__desc">All prescriptions have been processed.</p>
@@ -211,40 +277,16 @@ export default function Pharmacy() {
                           <td>{p.dosage}</td>
                           <td className="cell-numeric">{p.quantity}</td>
                           <td className="cell-actions">
-                            {preparingId === p.id ? (
-                              <form onSubmit={submitPrepare} className="flex gap-1" style={{ flexWrap: "wrap" }}>
-                                <input
-                                  type="number"
-                                  className="input"
-                                  min="1"
-                                  value={prepareForm.quantity_dispensed}
-                                  onChange={handlePrepareChange("quantity_dispensed")}
-                                  style={{ width: "70px" }}
-                                  required
-                                />
-                                <select
-                                  className="select"
-                                  value={prepareForm.payment_method}
-                                  onChange={handlePrepareChange("payment_method")}
-                                  style={{ width: "110px" }}
-                                >
-                                  <option value="CASH">Cash</option>
-                                  <option value="MPESA">M-Pesa</option>
-                                  <option value="CARD">Card</option>
-                                  <option value="INSURANCE">Insurance</option>
-                                </select>
-                                <button type="submit" className="btn btn-primary btn-sm" disabled={submitting}>
-                                  {submitting ? "..." : "Confirm"}
-                                </button>
-                                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreparingId(null)}>
-                                  <i className="bi bi-x"></i>
-                                </button>
-                              </form>
-                            ) : (
-                              <button className="btn btn-primary btn-sm" onClick={() => openPrepareForm(p.id)}>
-                                <i className="bi bi-plus-circle  me-1"></i> Prepare
+                            <div className="flex gap-1 justify-end">
+                              <PatientHistoryButton
+                                patientId={p.patient}
+                                patientName={p.patient_name}
+                                label="History"
+                              />
+                              <button className="btn btn-primary btn-sm" onClick={() => openPrepareForm(p)}>
+                                <i className="bi bi-plus-circle me-1"></i> Prepare
                               </button>
-                            )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -252,23 +294,25 @@ export default function Pharmacy() {
                   </table>
                 </div>
               )}
-            </div>
+            </>
           )}
 
           {/* Awaiting Payment */}
           {activeTab === "awaiting" && (
-            <div className="tab-content">
-              <h5 className="card-title" style={{ marginBottom: "var(--space-2)" }}>
-                Awaiting Payment ({awaitingPayment.length})
-              </h5>
-              <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
-                <i className="bi bi-info-circle  me-1"></i>
+            <>
+              <div className="flex items-center justify-between" style={{ marginBottom: "var(--space-2)" }}>
+                <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
+                  Awaiting Payment ({awaitingPayment.length})
+                </h6>
+              </div>
+              <div className="text-sm text-muted ph-hint">
+                <i className="bi bi-info-circle me-1"></i>
                 Prepared, invoiced, but not yet paid in full — direct the patient to Billing to settle before this can be completed.
               </div>
               {awaitingPayment.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-state__icon">
-                    <i className="bi bi-credit-card"></i>
+                    <i className="bi bi-credit-card" style={{ fontSize: "1.5rem" }}></i>
                   </div>
                   <h3 className="empty-state__title">Nothing awaiting payment</h3>
                   <p className="empty-state__desc">All prepared dispensations have been paid.</p>
@@ -285,6 +329,7 @@ export default function Pharmacy() {
                         <th>Method</th>
                         <th>Invoice Status</th>
                         <th className="cell-numeric">Balance</th>
+                        <th className="cell-actions"></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -302,29 +347,40 @@ export default function Pharmacy() {
                             </span>
                           </td>
                           <td className="cell-numeric">{formatCurrency(d.invoice_balance)}</td>
+                          <td className="cell-actions">
+                            <div className="flex gap-1 justify-end">
+                              <PatientHistoryButton
+                                patientId={d.patient}
+                                patientName={d.patient_name}
+                                label="History"
+                              />
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-            </div>
+            </>
           )}
 
           {/* Ready to Complete */}
           {activeTab === "ready" && (
-            <div className="tab-content">
-              <h5 className="card-title" style={{ marginBottom: "var(--space-2)" }}>
-                Ready to Complete ({readyToComplete.length})
-              </h5>
-              <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
-                <i className="bi bi-info-circle  me-1"></i>
+            <>
+              <div className="flex items-center justify-between" style={{ marginBottom: "var(--space-2)" }}>
+                <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
+                  Ready to Complete ({readyToComplete.length})
+                </h6>
+              </div>
+              <div className="text-sm text-muted ph-hint">
+                <i className="bi bi-info-circle me-1"></i>
                 Invoice confirmed paid — completing here deducts stock via FEFO batch selection.
               </div>
               {readyToComplete.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-state__icon">
-                    <i className="bi bi-check-circle"></i>
+                    <i className="bi bi-check-circle" style={{ fontSize: "1.5rem" }}></i>
                   </div>
                   <h3 className="empty-state__title">Nothing ready to complete</h3>
                   <p className="empty-state__desc">All paid dispensations have been completed.</p>
@@ -351,22 +407,29 @@ export default function Pharmacy() {
                           <td className="cell-numeric">{d.quantity_dispensed}</td>
                           <td>{d.payment_method}</td>
                           <td className="cell-actions">
-                            <button
-                              className="btn btn-success btn-sm"
-                              onClick={() => handleComplete(d.id)}
-                              disabled={completingId === d.id}
-                            >
-                              {completingId === d.id ? (
-                                <>
-                                  <span className="spinner spinner-sm" style={{ display: "inline-block", width: "12px", height: "12px", marginRight: "var(--space-1)" }}></span>
-                                  Completing...
-                                </>
-                              ) : (
-                                <>
-                                  <i className="bi bi-check-circle  me-1"></i> Complete
-                                </>
-                              )}
-                            </button>
+                            <div className="flex gap-1 justify-end">
+                              <PatientHistoryButton
+                                patientId={d.patient}
+                                patientName={d.patient_name}
+                                label="History"
+                              />
+                              <button
+                                className="btn btn-success btn-sm"
+                                onClick={() => handleComplete(d.id)}
+                                disabled={completingId === d.id}
+                              >
+                                {completingId === d.id ? (
+                                  <>
+                                    <span className="spinner-border spinner-border-sm me-1" />
+                                    Completing...
+                                  </>
+                                ) : (
+                                  <>
+                                    <i className="bi bi-check-circle me-1"></i> Complete
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -374,17 +437,19 @@ export default function Pharmacy() {
                   </table>
                 </div>
               )}
-            </div>
+            </>
           )}
 
           {/* History */}
           {activeTab === "history" && (
-            <div className="tab-content">
-              <h5 className="card-title" style={{ marginBottom: "var(--space-2)" }}>Dispense History</h5>
+            <>
+              <div className="flex items-center justify-between" style={{ marginBottom: "var(--space-3)" }}>
+                <h6 className="text-sm font-semibold" style={{ margin: 0 }}>Dispense History</h6>
+              </div>
               {history.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-state__icon">
-                    <i className="bi bi-clock-history"></i>
+                    <i className="bi bi-clock-history" style={{ fontSize: "1.5rem" }}></i>
                   </div>
                   <h3 className="empty-state__title">No dispense history</h3>
                   <p className="empty-state__desc">No dispensations have been completed yet.</p>
@@ -402,6 +467,7 @@ export default function Pharmacy() {
                         <th>Status</th>
                         <th>Dispensed</th>
                         <th>Completed</th>
+                        <th className="cell-actions"></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -420,16 +486,149 @@ export default function Pharmacy() {
                           </td>
                           <td>{d.dispensed_at ? formatDateTime(d.dispensed_at) : "—"}</td>
                           <td>{d.completed_at ? formatDateTime(d.completed_at) : "—"}</td>
+                          <td className="cell-actions">
+                            <div className="flex gap-1 justify-end">
+                              <PatientHistoryButton
+                                patientId={d.patient}
+                                patientName={d.patient_name}
+                                label="History"
+                              />
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-            </div>
+            </>
           )}
         </div>
       </div>
+
+      {/* Prepare Dispense Modal */}
+      <Modal
+        show={preparingId !== null}
+        onClose={() => {
+          if (!submitting) closePrepareForm();
+        }}
+        title="Prepare Dispense"
+        size="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={closePrepareForm}
+              disabled={submitting}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="prepare-dispense-form" className="btn btn-primary" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <span className="spinner-border spinner-border-sm me-1" />
+                  Preparing...
+                </>
+              ) : (
+                <>
+                  <i className="bi bi-check-circle me-1"></i> Confirm
+                </>
+              )}
+            </button>
+          </>
+        }
+      >
+        {preparingPrescription && (
+          <div style={{ marginBottom: "var(--space-4)" }}>
+            <div className="ed-row">
+              <span className="ed-row__label">Patient</span>
+              <span className="ed-row__value">{preparingPrescription.patient_name}</span>
+            </div>
+            <div className="ed-row">
+              <span className="ed-row__label">Branch</span>
+              <span className="ed-row__value">{preparingPrescription.branch_name || "—"}</span>
+            </div>
+            <div className="ed-row">
+              <span className="ed-row__label">Medicine</span>
+              <span className="ed-row__value">{preparingPrescription.medicine_name}</span>
+            </div>
+            <div className="ed-row">
+              <span className="ed-row__label">Dosage</span>
+              <span className="ed-row__value">{preparingPrescription.dosage}</span>
+            </div>
+            <div className="ed-row">
+              <span className="ed-row__label">Prescribed Qty</span>
+              <span className="ed-row__value">{preparingPrescription.quantity}</span>
+            </div>
+          </div>
+        )}
+
+        <div className="text-sm text-muted ph-hint">
+          <i className="bi bi-info-circle me-1"></i>
+          Select a payment method before preparing — the invoice raised will use the price matching
+          that method (cash/M-Pesa/card vs insurance). Stock is <strong>not</strong> deducted at this step.
+        </div>
+
+        <form id="prepare-dispense-form" onSubmit={submitPrepare}>
+          <div className="grid-2">
+            <div className="field">
+              <label className="field-label" htmlFor="quantity_dispensed">
+                Quantity Dispensed
+              </label>
+              <input
+                id="quantity_dispensed"
+                type="number"
+                className="input"
+                min="1"
+                value={prepareForm.quantity_dispensed ?? ""}
+                onChange={handlePrepareChange("quantity_dispensed")}
+                required
+                autoFocus
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="payment_method">
+                Payment Method
+              </label>
+              <select
+                id="payment_method"
+                className="select"
+                value={prepareForm.payment_method ?? "CASH"}
+                onChange={handlePrepareChange("payment_method")}
+              >
+                <option value="CASH">Cash</option>
+                <option value="MPESA">M-Pesa</option>
+                <option value="CARD">Card</option>
+                <option value="INSURANCE">Insurance</option>
+              </select>
+            </div>
+          </div>
+        </form>
+
+        {preparingPrescription?.patient && (
+          <div style={{ marginTop: "var(--space-3)" }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowPatientHistory((v) => !v)}
+            >
+              <i className={`bi ${showPatientHistory ? "bi-chevron-up" : "bi-clock-history"} me-1`}></i>
+              {showPatientHistory ? "Hide previous consultations" : "View previous consultations"}
+            </button>
+
+            {showPatientHistory && (
+              <div style={{ marginTop: "var(--space-3)" }}>
+                <PatientConsultationHistory
+                  patientId={preparingPrescription.patient}
+                  title="Previous Consultations"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </>
   );
 }

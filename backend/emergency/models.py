@@ -242,3 +242,42 @@ class EmergencyBayCharge(BaseModel):
 
     class Meta:
         db_table = "emergency_bay_charges"
+
+
+class EmergencyLabOrderStatus(models.TextChoices):
+    ORDERED = "ORDERED", "Ordered"
+    COLLECTED = "COLLECTED", "Collected"
+    COMPLETED = "COMPLETED", "Completed"
+    CANCELLED = "CANCELLED", "Cancelled"
+
+
+class EmergencyLabOrder(BaseModel):
+    emergency_visit = models.ForeignKey(EmergencyVisit, on_delete=models.CASCADE, related_name="lab_orders")
+    # Catalog lives in the api app — we only reference it.
+    test = models.ForeignKey("api.LabTestCatalog", on_delete=models.PROTECT, related_name="emergency_orders")
+    status = models.CharField(max_length=20, choices=EmergencyLabOrderStatus.choices, default=EmergencyLabOrderStatus.ORDERED)
+    is_urgent = models.BooleanField(default=True)
+    clinical_notes = models.CharField(max_length=255, blank=True)
+    invoice = models.ForeignKey("api.Invoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="emergency_lab_orders")
+    ordered_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="emergency_lab_orders_placed")
+    collected_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="emergency_lab_orders_collected")
+    collected_at = models.DateTimeField(null=True, blank=True)
+    ordered_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "emergency_lab_orders"
+        ordering = ["-is_urgent", "ordered_at"]
+
+    def __str__(self):
+        return f"{self.test.name} - {self.emergency_visit.visit_number}"
+
+
+class EmergencyLabResult(BaseModel):
+    lab_order = models.OneToOneField(EmergencyLabOrder, on_delete=models.CASCADE, related_name="result")
+    result_text = models.TextField(blank=True)
+    result_file = models.FileField(upload_to="emergency_lab_results/", null=True, blank=True)
+    technologist = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="emergency_lab_results_entered")
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "emergency_lab_results"

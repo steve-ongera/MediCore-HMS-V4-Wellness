@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-
+from api.pagination import AllOrPaginated
 from django.contrib.auth import authenticate
 from django.db import transaction
 from django.db.models import Sum, Count, Q
@@ -15,7 +15,10 @@ from django.core.exceptions import ValidationError
 from rest_framework import mixins
 from api.billing import settle_zero_invoice
 from rest_framework.exceptions import PermissionDenied
-
+from rest_framework.permissions import BasePermission, SAFE_METHODS
+from branches.models import Branch
+import uuid
+from rest_framework.exceptions import APIException
 
 from api.middleware import set_current_user
 from api.models import (
@@ -41,7 +44,7 @@ from api.filters import (
 )
 from api.serializers import (
     UserSerializer, UserCreateSerializer, ChangePasswordSerializer, AdminResetPasswordSerializer,
-    DepartmentSerializer, ConsultationCompleteSerializer ,
+    DepartmentSerializer,
     PatientSerializer, PatientSearchResultSerializer, AllergySerializer, MedicalHistoryNoteSerializer,
     VisitSerializer, InvoiceSerializer, PaymentSerializer, QueueEntrySerializer, VitalSignsSerializer,
     ICD10CodeSerializer, ConsultationSerializer, ConsultationPauseSerializer, ConsultationDiagnosisSerializer,
@@ -49,7 +52,8 @@ from api.serializers import (
     RadiologyTestCatalogSerializer, RadiologyOrderSerializer, RadiologyResultSerializer,
     SupplierSerializer, MedicineSerializer, MedicineBatchSerializer, StockTransactionSerializer,
     PharmacyDispenseSerializer, AuditLogSerializer, OTCSaleSerializer, OTCSaleCreateSerializer,
-    TransactionSerializer, CreateBulkPaymentSerializer, BulkPaymentLineSerializer , BulkPaymentSerializer , PrepareDispenseSerializer
+    TransactionSerializer, CreateBulkPaymentSerializer, BulkPaymentLineSerializer , BulkPaymentSerializer , PrepareDispenseSerializer,
+    ConsultationCompleteSerializer, QuickAddMedicineSerializer , QuickAddLabTestSerializer , SetMedicineStockSerializer ,
 )
 from api.utils import generate_qr_code
 from datetime import date, timedelta
@@ -62,7 +66,7 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from api.models import ConsultationProcedure, InvoiceSourceType
-from api.serializers import AddConsultationProcedureSerializer, ConsultationProcedureSerializer
+from api.serializers import AddConsultationProcedureSerializer, ConsultationProcedureSerializer , ConsultationHistorySerializer
 from licensing.permissions import WithinPatientLimit
 
 from datetime import date, timedelta
@@ -75,6 +79,19 @@ from api.models import Medicine
 from branches.mixins import BranchScopedViewSetMixin
 
 
+MEDICINE_EDIT_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.PHARMACIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
+)
+
+# Roles allowed to read a patient's full past consultation notes.
+CONSULTATION_HISTORY_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
+    Role.HEALTH_RECORDS_OFFICER, Role.MEDICAL_RECORDS_OFFICER, Role.PHARMACIST ,
+)
+
+LAB_CATALOG_EDIT_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.LAB_TECHNOLOGIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
+)
 
 # ---------------------------------------------------------------------------
 # Base ViewSet: keeps thread-local user in sync (for audit signals) and
@@ -377,24 +394,11 @@ class DepartmentViewSet(BaseModelViewSet):
 
 
 # ---------------------------------------------------------------------------
-# Patients
+# Follow-up (free consultation) helpers
 # ---------------------------------------------------------------------------
-
-def follow_up_windows(patient, branch_id, department=None):
-    """
-    Consultations that currently grant this patient a free follow-up visit.
- 
-    A window is valid when the consultation was COMPLETED, the doctor granted
-    follow-up days, and today is on or before follow_up_valid_until. Rules:
-      * only a PAID consultation opens a window (visit__is_follow_up=False),
-        so follow-ups can't be chained to keep a patient free indefinitely;
-      * same branch (and same department when `department` is given);
-      * cancelled visits never count.
-    Newest first, so callers can take .first() per department.
-    """
-    qs = (
+def _active_follow_up_windows(branch_id):
+    return (
         Consultation.objects.filter(
-            visit__patient=patient,
             visit__branch_id=branch_id,
             visit__is_follow_up=False,
             status=ConsultationStatus.COMPLETED,
@@ -404,10 +408,77 @@ def follow_up_windows(patient, branch_id, department=None):
         .select_related("visit__department", "doctor")
         .order_by("-completed_at")
     )
+
+
+def follow_up_windows(patient, branch_id, department=None):
+    """
+    Consultations that currently grant this patient a free follow-up visit.
+
+    A window is valid when the consultation was COMPLETED, the doctor granted
+    follow-up days, and today is on or before follow_up_valid_until. Rules:
+      * only a PAID consultation opens a window (visit__is_follow_up=False),
+        so follow-ups can't be chained to keep a patient free indefinitely;
+      * same branch (and same department when `department` is given);
+      * cancelled visits never count.
+    Newest first, so callers can take .first() per department.
+    """
+    qs = _active_follow_up_windows(branch_id).filter(visit__patient=patient)
     if department is not None:
         qs = qs.filter(visit__department=department)
     return qs
 
+
+def follow_up_payload(consultation, today):
+    dept = consultation.visit.department
+    return {
+        "department": str(dept.id),
+        "department_name": dept.name,
+        "valid_until": consultation.follow_up_valid_until,
+        "days_left": (consultation.follow_up_valid_until - today).days,
+        "original_visit_number": consultation.visit.visit_number,
+        "doctor_name": consultation.doctor.get_full_name() if consultation.doctor else None,
+    }
+
+
+def follow_up_windows_by_patient(patients_qs, branch_id):
+    """
+    One query for a whole set of patients: {patient_id: [window, ...]}.
+    Used by the patient search so every result can show its follow-up status
+    without an extra request per patient. Newest window per department wins.
+    """
+    today = timezone.localdate()
+    consultations = _active_follow_up_windows(branch_id).filter(
+        visit__patient_id__in=patients_qs.values("id")
+    )
+
+    result = {}
+    seen = set()
+    for c in consultations:
+        key = (c.visit.patient_id, c.visit.department_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.setdefault(c.visit.patient_id, []).append(follow_up_payload(c, today))
+    return result
+
+
+def follow_up_branch_id(request):
+    from branches.permissions import get_accessible_branch_ids
+    accessible = get_accessible_branch_ids(request.user)
+    if accessible is None:
+        return request.query_params.get("branch") or request.user.branch_id
+    return request.user.branch_id
+
+
+# ---------------------------------------------------------------------------
+# Patients
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Replace the existing PatientViewSet class in api/views.py with this one.
+# Everything it uses (follow_up_windows, follow_up_windows_by_patient,
+# follow_up_payload, follow_up_branch_id, serializers, etc.) is already
+# defined/imported above it in your file.
+# ---------------------------------------------------------------------------
 
 class PatientViewSet(BaseModelViewSet):
     permission_classes = [IsAuthenticated, WithinPatientLimit]
@@ -416,6 +487,10 @@ class PatientViewSet(BaseModelViewSet):
     filterset_class = PatientFilter
     search_fields = ["full_name", "phone", "national_id", "hospital_number"]
     ordering_fields = ["full_name", "created_at"]
+
+    # Max patients returned by /patients/search/ when the box is empty
+    # (click-to-browse mode). Keep in sync with BROWSE_LIMIT in PatientSearch.jsx.
+    PATIENT_BROWSE_LIMIT = 200
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -434,59 +509,16 @@ class PatientViewSet(BaseModelViewSet):
         return qs
 
     def perform_create(self, serializer):
-        from decimal import Decimal
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
-    
         if accessible is None:
-            # GROUP_ADMIN registering a visit directly — respect an explicit
-            # branch if sent, never silently guess one.
-            branch_id = self.request.data.get("branch") or self.request.user.branch_id
-        else:
-            # Everyone else — always their own branch, never trusting the payload.
-            branch_id = self.request.user.branch_id
-    
-        # Follow-up check. The decision is made HERE, server-side, from the doctor's
-        # recorded follow-up window — the client can neither request nor fake a
-        # waiver. Eligible => fee frozen at 0 and the visit is linked to the
-        # original paid visit for audit/reporting.
-        patient = serializer.validated_data["patient"]
-        department = serializer.validated_data["department"]
-        original = follow_up_windows(patient, branch_id, department=department).first()
-    
-        follow_up_fields = {}
-        if original:
-            follow_up_fields = {
-                "consultation_fee": Decimal("0.00"),
-                "is_follow_up": True,
-                "follow_up_of": original.visit,
-            }
-    
-        # Payment is no longer required before triage: the visit goes straight
-        # into the queue and the consultation bill simply stays UNPAID until
-        # the patient settles it (now or later).
-        visit = serializer.save(
-            registered_by=self.request.user,
-            status=VisitStatus.IN_QUEUE,
-            branch_id=branch_id,
-            **follow_up_fields,
-        )
-    
-        # Free consultation (fee = 0 — department is free OR follow-up waiver):
-        # auto-pay it with a KES 0 receipt so it shows in Payments.
-        for invoice in Invoice.objects.filter(
-            visit=visit, source_type=InvoiceSourceType.CONSULTATION, amount=0
-        ):
-            settle_zero_invoice(invoice, cashier=self.request.user)
-    
-        # Put the patient in the nurse queue immediately (idempotent — free
-        # visits already got an entry from settle_zero_invoice above).
-        QueueEntry.objects.get_or_create(
-            visit=visit, queue_type=QueueType.NURSE,
-            defaults={"patient": visit.patient, "status": QueueStatus.WAITING},
-        )
-    
-        return visit
+            # GROUP_ADMIN registering directly — respect an explicit branch
+            # if sent, never silently guess one.
+            branch_id = self.request.data.get("home_branch") or self.request.user.branch_id
+            serializer.save(created_by=self.request.user, home_branch_id=branch_id)
+            return
+        # Everyone else — always their own branch, never trusting the payload.
+        serializer.save(created_by=self.request.user, home_branch_id=self.request.user.branch_id)
 
     def _check_branch_write_access(self, patient):
         """
@@ -521,27 +553,53 @@ class PatientViewSet(BaseModelViewSet):
     @action(detail=False, methods=["get"], url_path="search")
     def search(self, request):
         """
-        Duplicate-check search used before registering a new patient.
-        Matches on full name, phone, national_id, or hospital_number.
-        Deliberately group-wide — unfiltered by branch — so reception can
-        catch a patient who already exists under a different branch before
-        creating a duplicate record.
+        Group-wide patient search — deliberately unfiltered by branch so
+        reception can catch a patient who already exists under a different
+        branch before creating a duplicate record.
+
+          * ?q=<text>             matches full name, phone, national_id or
+                                  hospital_number (same matching as before).
+          * ?browse=true (no q)   returns the first PATIENT_BROWSE_LIMIT patients
+                                  A-Z. Used by the click-to-browse patient picker.
+                                  Without browse=true an empty q is still a 400,
+                                  so existing callers behave exactly as before.
+
+        Each result also carries `follow_ups`: the departments in which that
+        patient currently has a free follow-up window at the caller's branch.
         """
         query = request.query_params.get("q", "").strip()
-        if not query:
+        browse = request.query_params.get("browse", "").lower() in ("1", "true", "yes")
+
+        if not query and not browse:
             return Response({"detail": "Provide a search query (?q=)."}, status=status.HTTP_400_BAD_REQUEST)
 
-        matches = Patient.objects.select_related("home_branch").filter(
-            Q(full_name__icontains=query)
-            | Q(phone__icontains=query)
-            | Q(national_id__iexact=query)
-            | Q(hospital_number__iexact=query)
-        )
+        base = Patient.objects.select_related("home_branch")
+
+        if query:
+            matches = base.filter(
+                Q(full_name__icontains=query)
+                | Q(phone__icontains=query)
+                | Q(national_id__iexact=query)
+                | Q(hospital_number__iexact=query)
+            )
+        else:
+            # Slice by id first: a sliced queryset can't be reused in the
+            # subquery that follow_up_windows_by_patient builds.
+            ids = list(
+                base.order_by("full_name").values_list("id", flat=True)[: self.PATIENT_BROWSE_LIMIT]
+            )
+            matches = base.filter(id__in=ids)
+
+        matches = matches.order_by("full_name")
+
         if matches.exists():
+            follow_ups_by_patient = follow_up_windows_by_patient(matches, follow_up_branch_id(request))
             return Response({
                 "found": True,
                 "message": "Patient Found",
-                "patients": PatientSearchResultSerializer(matches, many=True).data,
+                "patients": PatientSearchResultSerializer(
+                    matches, many=True, context={"follow_ups_by_patient": follow_ups_by_patient}
+                ).data,
             })
         return Response({"found": False, "message": "No matching patient. You may register a new one."})
 
@@ -558,34 +616,19 @@ class PatientViewSet(BaseModelViewSet):
         """
         GET /patients/{id}/follow-up-status/
         Every department in which this patient currently has a free follow-up
-        window at the caller's branch. Drives the "Free — follow-up" display on
-        the Register Visit screen. Display only: the backend re-checks the same
-        rule when the visit is actually created.
+        window at the caller's branch. Display only: the backend re-checks the
+        same rule when the visit is actually created.
         """
         patient = self.get_object()
-    
-        from branches.permissions import get_accessible_branch_ids
-        accessible = get_accessible_branch_ids(request.user)
-        branch_id = (
-            (request.query_params.get("branch") or request.user.branch_id)
-            if accessible is None else request.user.branch_id
-        )
-    
         today = timezone.localdate()
+
         by_department = {}
-        for c in follow_up_windows(patient, branch_id):
-            dept = c.visit.department
-            if dept.id in by_department:
+        for c in follow_up_windows(patient, follow_up_branch_id(request)):
+            dept_id = c.visit.department_id
+            if dept_id in by_department:
                 continue  # newest window per department wins
-            by_department[dept.id] = {
-                "department": str(dept.id),
-                "department_name": dept.name,
-                "valid_until": c.follow_up_valid_until,
-                "days_left": (c.follow_up_valid_until - today).days,
-                "original_visit_number": c.visit.visit_number,
-                "doctor_name": c.doctor.get_full_name() if c.doctor else None,
-            }
-    
+            by_department[dept_id] = follow_up_payload(c, today)
+
         return Response({"follow_ups": list(by_department.values())})
 
     @action(detail=True, methods=["get"], url_path="summary")
@@ -601,6 +644,57 @@ class PatientViewSet(BaseModelViewSet):
                 Prescription.objects.filter(consultation__visit__patient=patient, is_dispensed=False).order_by("-created_at"),
                 many=True,
             ).data,
+        })
+
+    @action(detail=True, methods=["get"], url_path="consultation-history")
+    def consultation_history(self, request, pk=None):
+        """
+        GET /patients/{id}/consultation-history/?exclude_visit=<uuid>&limit=<n>
+
+        Every past consultation for this patient, newest first, with full detail
+        (notes, vitals, diagnoses, prescriptions, procedures, lab + radiology
+        orders with results/files). Like the rest of the patient record this is
+        group-wide, so history from other branches is included and each entry
+        carries its branch_name.
+        """
+        if request.user.role not in CONSULTATION_HISTORY_ROLES:
+            raise PermissionDenied("You are not permitted to view consultation history.")
+
+        patient = self.get_object()
+
+        qs = (
+            Consultation.objects.filter(visit__patient=patient)
+            .select_related("visit__patient", "visit__branch", "visit__department",
+                            "visit__follow_up_of", "visit__vitals", "doctor")
+            .prefetch_related(
+                "consultationdiagnosis_set__icd10_code",
+                "prescriptions__medicine",
+                "lab_orders__test", "lab_orders__result", "lab_orders__ordered_by",
+                "radiology_orders__test", "radiology_orders__result", "radiology_orders__ordered_by",
+                "procedures__performed_by",
+            )
+            .order_by("-started_at")
+        )
+
+        exclude_visit = request.query_params.get("exclude_visit")
+        if exclude_visit:
+            qs = qs.exclude(visit_id=exclude_visit)
+
+        try:
+            limit = int(request.query_params.get("limit", 0))
+        except (TypeError, ValueError):
+            limit = 0
+        if limit > 0:
+            qs = qs[:limit]
+
+        consultations = ConsultationHistorySerializer(qs, many=True, context={"request": request}).data
+
+        return Response({
+            "patient": PatientSerializer(patient).data,
+            "allergies": AllergySerializer(patient.allergies.all(), many=True).data,
+            "medical_history": MedicalHistoryNoteSerializer(patient.medical_history.all(), many=True).data,
+            "count": len(consultations),
+            "consultations": consultations,
         })
         
         
@@ -634,6 +728,7 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def perform_create(self, serializer):
+        from decimal import Decimal
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
 
@@ -645,6 +740,22 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
             # Everyone else — always their own branch, never trusting the payload.
             branch_id = self.request.user.branch_id
 
+        # Follow-up check. The decision is made here, server-side, from the
+        # doctor's recorded follow-up window — the client can neither request
+        # nor fake a waiver. Eligible => fee frozen at 0 and the visit is
+        # linked to the original paid visit for audit/reporting.
+        patient = serializer.validated_data["patient"]
+        department = serializer.validated_data["department"]
+        original = follow_up_windows(patient, branch_id, department=department).first()
+
+        follow_up_fields = {}
+        if original:
+            follow_up_fields = {
+                "consultation_fee": Decimal("0.00"),
+                "is_follow_up": True,
+                "follow_up_of": original.visit,
+            }
+
         # Payment is no longer required before triage: the visit goes straight
         # into the queue and the consultation bill simply stays UNPAID until
         # the patient settles it (now or later).
@@ -652,10 +763,11 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
             registered_by=self.request.user,
             status=VisitStatus.IN_QUEUE,
             branch_id=branch_id,
+            **follow_up_fields,
         )
 
-        # Free consultation (fee = 0): auto-pay it with a KES 0 receipt so it
-        # shows in Payments.
+        # Free consultation (fee = 0 — free department or follow-up waiver):
+        # auto-pay it with a KES 0 receipt so it shows in Payments.
         for invoice in Invoice.objects.filter(
             visit=visit, source_type=InvoiceSourceType.CONSULTATION, amount=0
         ):
@@ -954,7 +1066,7 @@ class ConsultationViewSet(BaseModelViewSet):
     def complete(self, request, pk=None):
         """
         POST /consultations/{id}/complete/   { "follow_up_days": 3 }   (body optional)
-    
+
         follow_up_days > 0 gives the patient that many days of free consultation
         for this department, counted from today (consult Mon + 3 => free through
         Thu, pays again the following Mon).
@@ -963,14 +1075,14 @@ class ConsultationViewSet(BaseModelViewSet):
         serializer = ConsultationCompleteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         follow_up_days = serializer.validated_data["follow_up_days"]
-    
+
         # A follow-up visit can't grant another window, otherwise a patient could
         # be kept free forever. Only a paid consultation opens one.
         if follow_up_days > 0 and consultation.visit.is_follow_up:
             raise ValidationError({
                 "follow_up_days": "This is already a free follow-up visit and cannot grant another follow-up window."
             })
-    
+
         consultation.status = ConsultationStatus.COMPLETED
         consultation.completed_at = timezone.now()
         consultation.follow_up_days = follow_up_days
@@ -1021,11 +1133,96 @@ class PrescriptionViewSet(BaseModelViewSet):
 # ---------------------------------------------------------------------------
 # Laboratory
 # ---------------------------------------------------------------------------
+class CanEditLabCatalog(BasePermission):
+    """Clinical/lab/admin roles may add or edit lab tests (price, name, visibility)."""
+    message = "You are not permitted to add or edit lab tests."
+
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role in LAB_CATALOG_EDIT_ROLES)
+
+
+class DuplicateLabTestError(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "A lab test with this name already exists."
+    default_code = "duplicate_lab_test"
+
+
 class LabTestCatalogViewSet(BaseModelViewSet):
-    queryset = LabTestCatalog.objects.filter(is_active=True)
+    queryset = LabTestCatalog.objects.all()
     serializer_class = LabTestCatalogSerializer
-    permission_classes = []
+    permission_classes = [ReadOnlyOrSuperAdmin]   # default: read for all staff, destroy for Super Admin
     search_fields = ["name", "code"]
+    pagination_class = None
+
+    AUTOCOMPLETE_BROWSE_LIMIT = 1000
+    AUTOCOMPLETE_SEARCH_LIMIT = 50
+
+    def get_permissions(self):
+        if self.action == "autocomplete":
+            return [IsAuthenticated()]
+        if self.action in ("create", "update", "partial_update", "quick_add"):
+            return [IsAuthenticated(), CanEditLabCatalog()]
+        return super().get_permissions()
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        role = getattr(self.request.user, "role", None)
+        # Editors must be able to reach HIDDEN (inactive) tests when editing,
+        # otherwise a hidden test could never be made visible again.
+        if self.action in ("update", "partial_update") and role in LAB_CATALOG_EDIT_ROLES:
+            return qs
+        return qs.filter(is_active=True)
+
+    @action(detail=False, methods=["get"], url_path="autocomplete")
+    def autocomplete(self, request):
+        """
+        GET /lab-tests-catalog/autocomplete/?q=<text>&include_hidden=true
+        q empty -> browse mode (every active test, A-Z). q given -> name/code match.
+        include_hidden is honoured only for roles that may edit the catalog.
+        """
+        query = request.query_params.get("q", "").strip()
+        wants_hidden = request.query_params.get("include_hidden", "").lower() in ("1", "true", "yes")
+
+        results = LabTestCatalog.objects.all()
+        if not (wants_hidden and request.user.role in LAB_CATALOG_EDIT_ROLES):
+            results = results.filter(is_active=True)
+        if query:
+            results = results.filter(Q(name__icontains=query) | Q(code__icontains=query))
+
+        results = results.order_by("name")
+        limit = self.AUTOCOMPLETE_SEARCH_LIMIT if query else self.AUTOCOMPLETE_BROWSE_LIMIT
+        return Response(LabTestCatalogSerializer(results[:limit], many=True).data)
+
+    @action(detail=False, methods=["post"], url_path="quick-add")
+    def quick_add(self, request):
+        """POST /lab-tests-catalog/quick-add/  { name, price, code? }"""
+        serializer = QuickAddLabTestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        existing = LabTestCatalog.objects.filter(name__iexact=d["name"]).first()
+        if existing:
+            if existing.is_active:
+                raise DuplicateLabTestError(f'"{existing.name}" already exists. Search for it and select it instead.')
+            raise DuplicateLabTestError(f'"{existing.name}" already exists but is hidden. Search for it, click Edit and make it visible.')
+
+        # all_objects so soft-deleted rows still count: `code` is unique at the DB level.
+        code = (d.get("code") or "").strip()
+        if code:
+            if LabTestCatalog.all_objects.filter(code__iexact=code).exists():
+                raise ValidationError({"code": "This code is already used. Leave it blank to auto-generate."})
+        else:
+            for _ in range(5):
+                candidate = f"LT-{uuid.uuid4().hex[:6].upper()}"
+                if not LabTestCatalog.all_objects.filter(code=candidate).exists():
+                    code = candidate
+                    break
+            else:
+                raise ValidationError({"code": "Could not generate a unique code. Please try again."})
+
+        test = LabTestCatalog.objects.create(name=d["name"], price=d["price"], code=code, is_active=True)
+        return Response(LabTestCatalogSerializer(test).data, status=status.HTTP_201_CREATED)
 
 
 class LabOrderViewSet(BaseModelViewSet):
@@ -1116,6 +1313,7 @@ class RadiologyTestCatalogViewSet(BaseModelViewSet):
     serializer_class = RadiologyTestCatalogSerializer
     permission_classes = []
     search_fields = ["name", "code"]
+    pagination_class = None   # <-- add
 
 
 class RadiologyOrderViewSet(BaseModelViewSet):
@@ -1164,22 +1362,225 @@ class SupplierViewSet(BaseModelViewSet):
     search_fields = ["name", "phone", "email"]
 
 
+
+class CanEditMedicine(BasePermission):
+    """Only clinical/pharmacy/admin roles may edit a medicine (price, details, visibility)."""
+    message = "You are not permitted to edit medicines."
+
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role in MEDICINE_EDIT_ROLES)
+
+
+class DuplicateMedicineError(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "A medicine with this name already exists."
+    default_code = "duplicate_medicine"
+
+
 class MedicineViewSet(BaseModelViewSet):
+    pagination_class = AllOrPaginated
     queryset = Medicine.objects.all()
     serializer_class = MedicineSerializer
     filterset_class = MedicineFilter
     search_fields = ["name", "generic_name", "category"]
 
+    # Safety cap when the search box is empty (browse-everything mode).
+    AUTOCOMPLETE_BROWSE_LIMIT = 1000
+    # Normal cap when the user has typed something.
+    AUTOCOMPLETE_SEARCH_LIMIT = 20
+
+    def get_permissions(self):
+        if self.action in ("update", "partial_update", "quick_add", "branch_stock", "set_stock"):
+            return [IsAuthenticated(), CanEditMedicine()]
+        return super().get_permissions()
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "list" and self.request.query_params.get("visible_only", "").lower() in ("1", "true", "yes"):
+            qs = qs.filter(is_visible=True)
+        return qs
+
+    # -- helpers ------------------------------------------------------------
+    def _stock_branch_id(self, request):
+        """Branch whose stock is being created/edited. Never trusts the payload for branch-scoped users."""
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(request.user)
+        if accessible is None:  # GROUP_ADMIN / superuser
+            branch_id = (
+                request.data.get("branch")
+                or request.query_params.get("branch")
+                or request.headers.get("X-Branch-Context")
+                or request.user.branch_id
+            )
+        else:
+            branch_id = request.user.branch_id
+        if not branch_id:
+            raise ValidationError({"branch": "No branch selected. Pick a branch first."})
+        try:
+            ok = Branch.objects.filter(pk=branch_id).exists()
+        except Exception:
+            ok = False
+        if not ok:
+            raise ValidationError({"branch": "Unknown branch."})
+        return branch_id
+
+    @staticmethod
+    def _who(user):
+        return f"{user.get_full_name() or user.username} ({user.role})"
+
+    # -- autocomplete / low stock --------------------------------------------
     @action(detail=False, methods=["get"], url_path="autocomplete")
     def autocomplete(self, request):
+        """
+        GET /medicines/autocomplete/?q=<text>&include_hidden=true
+
+        * q empty  -> browse mode: every visible medicine, A-Z (capped at
+                      AUTOCOMPLETE_BROWSE_LIMIT as a safety net).
+        * q given  -> top AUTOCOMPLETE_SEARCH_LIMIT matches on name / generic name.
+        """
         query = request.query_params.get("q", "").strip()
-        results = Medicine.objects.filter(Q(name__icontains=query) | Q(generic_name__icontains=query))[:20]
+
+        results = Medicine.objects.all()
+        if query:
+            results = results.filter(Q(name__icontains=query) | Q(generic_name__icontains=query))
+
+        wants_hidden = request.query_params.get("include_hidden", "").lower() in ("1", "true", "yes")
+        if not (wants_hidden and request.user.role in MEDICINE_EDIT_ROLES):
+            results = results.filter(is_visible=True)
+
+        results = results.order_by("name")
+        limit = self.AUTOCOMPLETE_SEARCH_LIMIT if query else self.AUTOCOMPLETE_BROWSE_LIMIT
+        results = results[:limit]
+
         return Response(MedicineSerializer(results, many=True).data)
 
     @action(detail=False, methods=["get"], url_path="low-stock")
     def low_stock(self, request):
         low = [m for m in Medicine.objects.all() if m.is_low_stock]
         return Response(MedicineSerializer(low, many=True).data)
+
+    # -- add a missing medicine + its first batch ----------------------------
+    @action(detail=False, methods=["post"], url_path="quick-add")
+    def quick_add(self, request):
+        import uuid
+        serializer = QuickAddMedicineSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+        branch_id = self._stock_branch_id(request)
+
+        existing = Medicine.objects.filter(name__iexact=d["name"]).first()
+        if existing:
+            if existing.is_visible:
+                raise DuplicateMedicineError(
+                    f'"{existing.name}" already exists. Search for it and select it instead.'
+                )
+            raise DuplicateMedicineError(
+                f'"{existing.name}" already exists but is hidden. Search for it, click Edit and make it visible.'
+            )
+
+        today = timezone.localdate()
+        qty = d["quantity"]
+        batch_number = (d.get("batch_number") or "").strip() or f"QA-{today:%Y%m%d}-{uuid.uuid4().hex[:5].upper()}"
+        expiry = d.get("expiry_date") or (today + timedelta(days=365))
+
+        with transaction.atomic():
+            medicine = Medicine.objects.create(
+                name=d["name"],
+                generic_name=d.get("generic_name", ""),
+                category=d.get("category", ""),
+                unit=(d.get("unit") or "tablet").strip() or "tablet",
+                unit_price=d["unit_price"],
+                insurance_price=d.get("insurance_price"),
+                reorder_level=d.get("reorder_level", 20),
+                is_visible=True,
+            )
+            batch = MedicineBatch.objects.create(
+                medicine=medicine, supplier=None, branch_id=branch_id,
+                batch_number=batch_number, quantity_received=qty, quantity_remaining=qty,
+                expiry_date=expiry,
+            )
+            StockTransaction.objects.create(
+                medicine=medicine, batch=batch, transaction_type=StockTransactionType.STOCK_IN,
+                quantity=qty,
+                reason=f"Quick-added by {self._who(request.user)} - to be verified by pharmacy",
+                performed_by=request.user,
+            )
+
+        return Response(MedicineSerializer(medicine).data, status=status.HTTP_201_CREATED)
+
+    # -- this branch's stock for one medicine ---------------------------------
+    @action(detail=True, methods=["get"], url_path="branch-stock")
+    def branch_stock(self, request, pk=None):
+        medicine = self.get_object()
+        branch_id = self._stock_branch_id(request)
+        qty = sum(
+            MedicineBatch.objects.filter(medicine=medicine, branch_id=branch_id)
+            .values_list("quantity_remaining", flat=True)
+        )
+        return Response({"medicine": str(medicine.id), "branch": str(branch_id), "quantity": qty})
+
+    # -- set this branch's stock to an exact number ---------------------------
+    @action(detail=True, methods=["post"], url_path="set-stock")
+    def set_stock(self, request, pk=None):
+        import uuid
+        medicine = self.get_object()
+        serializer = SetMedicineStockSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        target = serializer.validated_data["quantity"]
+        note = serializer.validated_data.get("reason", "").strip()
+        branch_id = self._stock_branch_id(request)
+        who = self._who(request.user)
+        today = timezone.localdate()
+
+        with transaction.atomic():
+            batches = list(
+                MedicineBatch.objects.select_for_update()
+                .filter(medicine=medicine, branch_id=branch_id)
+                .order_by("expiry_date")
+            )
+            current = sum(b.quantity_remaining for b in batches)
+            delta = target - current
+
+            if delta == 0:
+                return Response({"changed": False, "quantity": current,
+                                 "medicine": MedicineSerializer(medicine).data})
+
+            reason = f"Stock set from {current} to {target} by {who}" + (f" - {note}" if note else "")
+
+            if delta > 0:
+                # Found more than the system says: record it as its own traceable batch.
+                expiry = batches[-1].expiry_date if batches else today + timedelta(days=365)
+                batch = MedicineBatch.objects.create(
+                    medicine=medicine, supplier=None, branch_id=branch_id,
+                    batch_number=f"ADJ-{today:%Y%m%d}-{uuid.uuid4().hex[:5].upper()}",
+                    quantity_received=delta, quantity_remaining=delta, expiry_date=expiry,
+                )
+                StockTransaction.objects.create(
+                    medicine=medicine, batch=batch, transaction_type=StockTransactionType.ADJUSTMENT,
+                    quantity=delta, reason=reason, performed_by=request.user,
+                )
+            else:
+                # Less than the system says: take it off earliest-expiry batches first (FEFO).
+                remaining = -delta
+                for b in batches:
+                    if remaining <= 0:
+                        break
+                    take = min(b.quantity_remaining, remaining)
+                    if take <= 0:
+                        continue
+                    b.quantity_remaining -= take
+                    b.save(update_fields=["quantity_remaining"])
+                    StockTransaction.objects.create(
+                        medicine=medicine, batch=b, transaction_type=StockTransactionType.ADJUSTMENT,
+                        quantity=-take, reason=reason, performed_by=request.user,
+                    )
+                    remaining -= take
+
+        return Response({"changed": True, "delta": delta, "quantity": target,
+                         "medicine": MedicineSerializer(medicine).data})
+
+
 
 
 class MedicineBatchViewSet(BaseModelViewSet):

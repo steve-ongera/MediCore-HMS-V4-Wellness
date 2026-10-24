@@ -1,15 +1,23 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { getPatients, getOutstandingInvoicesForPatient, createBulkPayment } from "../../services/api";
+import PatientSearch from "../../components/PatientSearch";
 import { formatCurrency, formatDate } from "../../utils/formatters";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+// Deliberately branch-scoped — getPatients() hits the branch-scoped list
+// action, and that's intentional here: a bulk payment can only ever settle
+// invoices already raised at THIS branch, so there's no reason to search
+// across branches the way patient registration or visit/admission search does.
+const branchPatientSearch = async (query) => {
+  const data = await getPatients({ search: query });
+  return data.results ?? data;
+};
+
 export default function BulkPayment() {
   const navigate = useNavigate();
 
-  const [patientQuery, setPatientQuery] = useState("");
-  const [patientResults, setPatientResults] = useState([]);
   const [selectedPatient, setSelectedPatient] = useState(null);
 
   const [invoices, setInvoices] = useState([]);
@@ -27,20 +35,6 @@ export default function BulkPayment() {
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
 
-  const handlePatientSearch = async (e) => {
-    e.preventDefault();
-    if (!patientQuery.trim()) return;
-    try {
-      // Deliberately branch-scoped — getPatients() hits the branch-scoped
-      // list action, and that's intentional here: a bulk payment can only
-      // ever settle invoices already raised at THIS branch, so there's no
-      // reason to search across branches the way patient registration or
-      // visit/admission search does.
-      const data = await getPatients({ search: patientQuery });
-      setPatientResults(data.results ?? data);
-    } catch (err) { setError(err.message); }
-  };
-
   const resetPaymentFields = () => {
     setAmount("");
     setDiscount("");
@@ -49,9 +43,9 @@ export default function BulkPayment() {
     setReferenceNumber("");
   };
 
+  // Called by <PatientSearch /> when a patient is picked.
   const selectPatient = async (patient) => {
     setSelectedPatient(patient);
-    setPatientResults([]);
     setSelectedInvoiceIds([]);
     resetPaymentFields();
     setResult(null);
@@ -165,63 +159,14 @@ export default function BulkPayment() {
             </h5>
           </div>
           <div className="card-body">
-            <form onSubmit={handlePatientSearch}>
-              <div className="field-row">
-                <div className="field" style={{ marginBottom: 0, flex: 1 }}>
-                  <label className="field-label">Search Patient</label>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="Search by name / phone / hospital number"
-                    value={patientQuery}
-                    onChange={(e) => setPatientQuery(e.target.value)}
-                  />
-                </div>
-                <div className="field" style={{ marginBottom: 0, display: "flex", alignItems: "flex-end" }}>
-                  <button type="submit" className="btn btn-primary" style={{ marginTop: "var(--space-3)" }}>
-                    <i className="bi bi-search  me-1"></i> Search
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            {patientResults.length > 0 && (
-              <div style={{ marginTop: "var(--space-4)" }}>
-                <div className="text-sm font-semibold" style={{ marginBottom: "var(--space-2)" }}>
-                  Search Results ({patientResults.length})
-                </div>
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Hospital #</th>
-                        <th>Phone</th>
-                        <th className="cell-actions"></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {patientResults.map((p) => (
-                        <tr key={p.id}>
-                          <td className="cell-primary">{p.full_name}</td>
-                          <td className="cell-mono">{p.hospital_number}</td>
-                          <td>{p.phone}</td>
-                          <td className="cell-actions">
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => selectPatient(p)}
-                            >
-                              <i className="bi bi-check  me-1"></i> Select
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
+            <PatientSearch
+              label="Search Patient"
+              placeholder="Search by name / phone / hospital number"
+              searchFn={branchPatientSearch}
+              showFollowUp={false}
+              showSelectedCard={false}
+              onSelect={selectPatient}
+            />
           </div>
         </div>
       )}

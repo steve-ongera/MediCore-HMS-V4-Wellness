@@ -6,10 +6,27 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 
+import uuid
+from decimal import Decimal
+ 
+from django.db.models import Q
+from rest_framework import serializers
+from rest_framework.exceptions import APIException
+from rest_framework.permissions import IsAuthenticated, BasePermission
+
 from api.views import BaseModelViewSet, OutOfStockError
-from api.models import Patient, Invoice, MedicineBatch, StockTransaction, StockTransactionType
+from api.models import Patient, Invoice, MedicineBatch, StockTransaction, StockTransactionType , Role
 from api.serializers import InvoiceSerializer
 from api.permissions import ReadOnlyOrSuperAdmin
+
+
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from api.models import LabTestCatalog
+from .models import EmergencyLabOrder, EmergencyLabOrderStatus, EmergencyLabResult
+from .serializers import (
+    EmergencyLabOrderSerializer, OrderEmergencyLabSerializer,
+    EnterEmergencyLabResultSerializer, EmergencyLabResultSerializer,
+)
 
 from inpatient.models import Bed, BedStatus, Admission
 
@@ -174,6 +191,48 @@ class EmergencyVisitViewSet(BaseModelViewSet):
             )
         return Response(InvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
+
+    @action(detail=True, methods=["post"], url_path="order-lab")
+    def order_lab(self, request, pk=None):
+        ed_visit = self.get_object()
+        if ed_visit.status != EmergencyStatus.IN_ED:
+            raise ValidationError({"detail": "This ED encounter is already closed."})
+
+        serializer = OrderEmergencyLabSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        test_ids = list(dict.fromkeys(d["tests"]))  # de-dupe, keep order
+        tests = {t.id: t for t in LabTestCatalog.objects.filter(pk__in=test_ids, is_active=True)}
+        missing = [str(i) for i in test_ids if i not in tests]
+        if missing:
+            raise ValidationError({"tests": f"Unknown or inactive lab test(s): {', '.join(missing)}"})
+
+        created = []
+        with transaction.atomic():
+            visit = ed_visit.visit or ensure_emergency_visit(ed_visit.patient, registered_by=request.user)
+            if not ed_visit.visit:
+                ed_visit.visit = visit
+                ed_visit.save(update_fields=["visit"])
+
+            for test_id in test_ids:
+                test = tests[test_id]
+                order = EmergencyLabOrder.objects.create(
+                    emergency_visit=ed_visit, test=test,
+                    is_urgent=d["is_urgent"], clinical_notes=d.get("clinical_notes", ""),
+                    ordered_by=request.user,
+                )
+                order.invoice = raise_emergency_invoice(
+                    ed_visit.patient, visit, f"Lab - {test.name} ({ed_visit.visit_number})", test.price,
+                )
+                order.save(update_fields=["invoice"])
+                created.append(order)
+
+        return Response(
+            EmergencyLabOrderSerializer(created, many=True, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
     @action(detail=True, methods=["post"], url_path="order-procedure")
     def order_procedure(self, request, pk=None):
         ed_visit = self.get_object()
@@ -317,7 +376,100 @@ class EmergencyVisitViewSet(BaseModelViewSet):
 
         return Response(EmergencyVisitSerializer(ed_visit).data)
     
-    
+
+LAB_PROCESSING_ROLES = (Role.LAB_TECHNOLOGIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+
+
+class CanProcessEmergencyLab(BasePermission):
+    message = "Only laboratory staff can process lab orders."
+
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role in LAB_PROCESSING_ROLES)
+
+
+class EmergencyLabOrderViewSet(BaseModelViewSet):
+    queryset = EmergencyLabOrder.objects.select_related(
+        "test", "emergency_visit", "emergency_visit__patient", "emergency_visit__visit", "invoice",
+    ).all()
+    serializer_class = EmergencyLabOrderSerializer
+    filterset_fields = ["emergency_visit", "status", "is_urgent"]
+    http_method_names = ["get", "post", "head", "options"]  # created only via /order-lab/
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(self.request.user)
+        if accessible is not None:
+            qs = qs.filter(emergency_visit__visit__branch_id__in=accessible)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        raise ValidationError({"detail": "Use POST /emergency-visits/{id}/order-lab/ to order tests."})
+
+    def get_permissions(self):
+        if self.action in ("collect", "enter_result"):
+            return [IsAuthenticated(), CanProcessEmergencyLab()]
+        return super().get_permissions()
+
+    @action(detail=False, methods=["get"], url_path="pending")
+    def pending(self, request):
+        """Lab worklist: ED orders not yet completed/cancelled, urgent first."""
+        qs = self.get_queryset().filter(
+            status__in=[EmergencyLabOrderStatus.ORDERED, EmergencyLabOrderStatus.COLLECTED]
+        )
+        return Response(EmergencyLabOrderSerializer(qs, many=True, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="collect")
+    def collect(self, request, pk=None):
+        order = self.get_object()
+        if order.status != EmergencyLabOrderStatus.ORDERED:
+            raise ValidationError({"detail": "Only ordered tests can be marked as collected."})
+        order.status = EmergencyLabOrderStatus.COLLECTED
+        order.collected_by = request.user
+        order.collected_at = timezone.now()
+        order.save(update_fields=["status", "collected_by", "collected_at"])
+        return Response(EmergencyLabOrderSerializer(order, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="enter-result",
+            parser_classes=[MultiPartParser, FormParser, JSONParser])
+    def enter_result(self, request, pk=None):
+        order = self.get_object()
+        if order.status == EmergencyLabOrderStatus.CANCELLED:
+            raise ValidationError({"detail": "This lab order was cancelled."})
+
+        serializer = EnterEmergencyLabResultSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        with transaction.atomic():
+            result, _ = EmergencyLabResult.objects.get_or_create(lab_order=order)
+            result.result_text = d.get("result_text", "")
+            if d.get("result_file"):
+                result.result_file = d["result_file"]
+            result.technologist = request.user
+            result.completed_at = timezone.now()
+            result.save()
+
+            order.status = EmergencyLabOrderStatus.COMPLETED
+            order.save(update_fields=["status"])
+
+        return Response(EmergencyLabOrderSerializer(order, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        order = self.get_object()
+        if order.status != EmergencyLabOrderStatus.ORDERED:
+            raise ValidationError({"detail": "Only tests that haven't been collected can be cancelled."})
+        with transaction.atomic():
+            order.status = EmergencyLabOrderStatus.CANCELLED
+            order.save(update_fields=["status"])
+            inv = order.invoice
+            if inv and inv.amount_paid <= 0:
+                inv.status = "CANCELLED"
+                inv.save(update_fields=["status"])
+        return Response(EmergencyLabOrderSerializer(order, context={"request": request}).data)
+
 class TriageVitalsViewSet(BaseModelViewSet):
     queryset = TriageVitals.objects.all()
     serializer_class = TriageVitalsSerializer
@@ -336,12 +488,114 @@ class EmergencyNoteViewSet(BaseModelViewSet):
         serializer.save(author=self.request.user)
 
 
+EMERGENCY_PROCEDURE_ADD_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
+)
+
+
+class CanAddEmergencyProcedure(BasePermission):
+    message = "You are not permitted to add emergency procedures."
+
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role in EMERGENCY_PROCEDURE_ADD_ROLES)
+
+
+class DuplicateEmergencyProcedureError(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "A procedure with this name already exists."
+    default_code = "duplicate_emergency_procedure"
+
+
+class QuickAddEmergencyProcedureSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=150)
+    # > 0 on purpose: a 0 price makes 0-amount invoices that auto-settle as paid.
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0.01"))
+    code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Name is required.")
+        return value
+
+
 class EmergencyProcedureCatalogViewSet(BaseModelViewSet):
-    queryset = EmergencyProcedureCatalog.objects.filter(is_active=True)
+    queryset = EmergencyProcedureCatalog.objects.filter(is_active=True).order_by("name")
     serializer_class = EmergencyProcedureCatalogSerializer
     permission_classes = [ReadOnlyOrSuperAdmin]
     search_fields = ["name", "code"]
+    pagination_class = None  # the catalog is small; the dropdown needs every row
 
+    # Safety cap when the search box is empty (browse-everything mode).
+    AUTOCOMPLETE_BROWSE_LIMIT = 1000
+    AUTOCOMPLETE_SEARCH_LIMIT = 50
+
+    def get_permissions(self):
+        # The picker is used by clinical staff, not only Super Admin, so these two
+        # actions get their own rules. Everything else keeps ReadOnlyOrSuperAdmin.
+        if self.action == "autocomplete":
+            return [IsAuthenticated()]
+        if self.action == "quick_add":
+            return [IsAuthenticated(), CanAddEmergencyProcedure()]
+        return super().get_permissions()
+
+    @action(detail=False, methods=["get"], url_path="autocomplete")
+    def autocomplete(self, request):
+        """
+        GET /emergency-procedure-catalog/autocomplete/?q=<text>
+
+        * q empty  -> browse mode: every active procedure, A-Z.
+        * q given  -> matches on name or code.
+        """
+        query = request.query_params.get("q", "").strip()
+
+        results = EmergencyProcedureCatalog.objects.filter(is_active=True)
+        if query:
+            results = results.filter(Q(name__icontains=query) | Q(code__icontains=query))
+
+        results = results.order_by("name")
+        limit = self.AUTOCOMPLETE_SEARCH_LIMIT if query else self.AUTOCOMPLETE_BROWSE_LIMIT
+        return Response(EmergencyProcedureCatalogSerializer(results[:limit], many=True).data)
+
+    @action(detail=False, methods=["post"], url_path="quick-add")
+    def quick_add(self, request):
+        """
+        POST /emergency-procedure-catalog/quick-add/  { name, price, code? }
+        Adds a missing procedure to the ED catalog so it can be ordered right away.
+        """
+        serializer = QuickAddEmergencyProcedureSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        existing = EmergencyProcedureCatalog.objects.filter(name__iexact=d["name"]).first()
+        if existing:
+            if existing.is_active:
+                raise DuplicateEmergencyProcedureError(
+                    f'"{existing.name}" already exists. Search for it and select it instead.'
+                )
+            raise DuplicateEmergencyProcedureError(
+                f'"{existing.name}" already exists but is inactive. Ask an administrator to re-activate it.'
+            )
+
+        # all_objects so soft-deleted rows still count: `code` is unique at the DB level.
+        code = (d.get("code") or "").strip()
+        if code:
+            if EmergencyProcedureCatalog.all_objects.filter(code__iexact=code).exists():
+                raise ValidationError({"code": "This code is already used. Leave it blank to auto-generate."})
+        else:
+            for _ in range(5):
+                candidate = f"EP-{uuid.uuid4().hex[:6].upper()}"
+                if not EmergencyProcedureCatalog.all_objects.filter(code=candidate).exists():
+                    code = candidate
+                    break
+            else:
+                raise ValidationError({"code": "Could not generate a unique code. Please try again."})
+
+        procedure = EmergencyProcedureCatalog.objects.create(
+            name=d["name"], price=d["price"], code=code, is_active=True,
+        )
+        return Response(EmergencyProcedureCatalogSerializer(procedure).data, status=status.HTTP_201_CREATED)
 
 class EmergencyProcedureViewSet(BaseModelViewSet):
     queryset = EmergencyProcedure.objects.select_related("procedure", "emergency_visit").all()
