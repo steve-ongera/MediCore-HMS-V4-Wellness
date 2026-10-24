@@ -15,7 +15,6 @@ import {
   resumeConsultation,
   completeConsultation,
   getPatientSummary,
-  lookupIcd10,
   createPrescription,
   createLabOrder,
   createRadiologyOrder,
@@ -27,6 +26,7 @@ import Modal from "../../components/Modal";
 import StatusBadge from "../../components/StatusBadge";
 import MedicineSearch from "../../components/MedicineSearch";
 import LabTestSearch from "../../components/LabTestSearch";
+import DiagnosisSearch from "../../components/DiagnosisSearch";
 import PatientConsultationHistory from "../../components/PatientConsultationHistory";
 import { formatDate, formatDateTime, initials } from "../../utils/formatters";
 
@@ -177,10 +177,9 @@ export default function Consultation() {
   const [savedForm, setSavedForm] = useState(EMPTY_FORM);
   const isDirty = JSON.stringify(form) !== JSON.stringify(savedForm);
 
-  const [diagnosisSearch, setDiagnosisSearch] = useState("");
-  const [diagnosisResults, setDiagnosisResults] = useState([]);
   const [showDiagnosisModal, setShowDiagnosisModal] = useState(false);
   const [selectedDiagnosis, setSelectedDiagnosis] = useState(null);
+  const [diagKey, setDiagKey] = useState(0); // bump to clear the diagnosis picker
 
   const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
   const [prescriptionForm, setPrescriptionForm] = useState(EMPTY_RX);
@@ -406,33 +405,28 @@ export default function Consultation() {
     }
   };
 
-  const searchDiagnosis = async (query) => {
-    if (!query || query.length < 2) {
-      setDiagnosisResults([]);
-      return;
-    }
-    try {
-      const results = await lookupIcd10(query);
-      setDiagnosisResults(results || []);
-    } catch (err) {
-      console.error("Diagnosis search failed:", err);
-    }
+  // Clears the diagnosis picker (via key bump) and the selected diagnosis.
+  const closeDiagnosisModal = () => {
+    setShowDiagnosisModal(false);
+    setSelectedDiagnosis(null);
+    setDiagKey((k) => k + 1);
   };
 
   const addDiagnosisToConsultation = async () => {
     if (!selectedDiagnosis) return;
+    setSubmitting(true);
     try {
       await addDiagnosis(consultation.id, {
         icd10_code: selectedDiagnosis.code,
-        is_primary: consultation.diagnoses?.length === 0,
+        is_primary: (consultation.diagnoses?.length || 0) === 0,
       });
       toast.success("Diagnosis added");
-      setShowDiagnosisModal(false);
-      setSelectedDiagnosis(null);
-      setDiagnosisSearch("");
+      closeDiagnosisModal();
       loadConsultation();
     } catch (err) {
       toast.error(err.message || "Failed to add diagnosis");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -759,8 +753,6 @@ export default function Consultation() {
   const proceduresCount = consultation?.procedures?.length || 0;
   const ordersCount =
     (consultation?.lab_orders?.length || 0) + (consultation?.radiology_orders?.length || 0);
-
-  const icdHasCategory = diagnosisResults.some((d) => d.category);
 
   const followUpDaysNum = parseInt(followUpDays, 10);
   const followUpDaysValid =
@@ -1486,131 +1478,46 @@ export default function Consultation() {
 
       {/* Modals */}
 
+      {/* Add Diagnosis Modal — uses the shared DiagnosisSearch picker */}
       <Modal
         show={showDiagnosisModal}
-        onClose={() => {
-          setShowDiagnosisModal(false);
-          setSelectedDiagnosis(null);
-          setDiagnosisSearch("");
-          setDiagnosisResults([]);
-        }}
+        onClose={closeDiagnosisModal}
         title="Add Diagnosis"
         size="lg"
         footer={
           <>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setShowDiagnosisModal(false)}
-            >
+            <button type="button" className="btn btn-secondary" onClick={closeDiagnosisModal}>
               Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
               onClick={addDiagnosisToConsultation}
-              disabled={!selectedDiagnosis}
+              disabled={!selectedDiagnosis || submitting}
             >
-              <i className="bi bi-plus-lg me-1"></i>
-              Add Diagnosis
+              {submitting ? (
+                <span className="spinner-border spinner-border-sm" />
+              ) : (
+                <>
+                  <i className="bi bi-plus-lg me-1"></i>
+                  Add Diagnosis
+                </>
+              )}
             </button>
           </>
         }
       >
-        <div className="field">
-          <label className="field-label" htmlFor="diagnosis_search">
-            Search ICD-10 Codes
-          </label>
-          <input
-            id="diagnosis_search"
-            type="text"
-            className="input"
-            placeholder="Search by code or description..."
-            value={diagnosisSearch}
-            onChange={(e) => {
-              setDiagnosisSearch(e.target.value);
-              searchDiagnosis(e.target.value);
-            }}
+        <div style={{ minHeight: 420 }}>
+          <DiagnosisSearch
+            key={diagKey}
+            required
+            id="consultation_diagnosis_search"
+            label="ICD-10 Diagnosis"
+            excludeCodes={consultation?.diagnoses?.map((d) => d.code)}
+            onSelect={setSelectedDiagnosis}
+            onClear={() => setSelectedDiagnosis(null)}
           />
         </div>
-        {diagnosisResults.length > 0 && (
-          <div className="mt-2">
-            <div className="text-muted text-sm" style={{ marginBottom: "var(--space-1)" }}>
-              {diagnosisResults.length} result{diagnosisResults.length !== 1 ? "s" : ""} — click
-              a row to select
-            </div>
-            <div
-              className="table-scroll"
-              style={{
-                maxHeight: 320,
-                overflowY: "auto",
-                border: "1px solid var(--border, #e5e7eb)",
-                borderRadius: 8,
-              }}
-            >
-              <table className="data-table" style={{ marginBottom: 0 }}>
-                <thead>
-                  <tr>
-                    {["Code", "Description", ...(icdHasCategory ? ["Category"] : [])].map((h) => (
-                      <th
-                        key={h}
-                        style={{
-                          position: "sticky",
-                          top: 0,
-                          zIndex: 1,
-                          background: "var(--surface, #fff)",
-                          whiteSpace: "nowrap",
-                          ...(h === "Code" ? { width: 120 } : {}),
-                        }}
-                      >
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {diagnosisResults.map((d) => {
-                    const isSelected = selectedDiagnosis?.code === d.code;
-                    return (
-                      <tr
-                        key={d.code}
-                        tabIndex={0}
-                        onClick={() => setSelectedDiagnosis(d)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setSelectedDiagnosis(d);
-                          }
-                        }}
-                        style={{
-                          cursor: "pointer",
-                          background: isSelected
-                            ? "var(--primary-soft, #eff6ff)"
-                            : undefined,
-                        }}
-                      >
-                        <td className="cell-primary" style={{ whiteSpace: "nowrap" }}>
-                          {isSelected && <i className="bi bi-check-circle-fill me-1"></i>}
-                          <strong>{d.code}</strong>
-                        </td>
-                        <td>{d.description}</td>
-                        {icdHasCategory && (
-                          <td className="text-muted">{d.category || "—"}</td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-        {selectedDiagnosis && (
-          <div className="mt-3 p-2 bg-primary-soft rounded">
-            Selected: <strong>{selectedDiagnosis.code}</strong> —{" "}
-            {selectedDiagnosis.description}
-          </div>
-        )}
       </Modal>
 
       {/* Prescription modal */}

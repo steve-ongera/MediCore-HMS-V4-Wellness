@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenRefreshView
 from api.dashboards import MyDashboardView
 from api import views
+from api.module_views import ModuleSettingsView, EnabledModulesView
 
 router = DefaultRouter()
 
@@ -112,6 +113,9 @@ urlpatterns = [
     path("it-support/dashboard/", views.ITSupportDashboardView.as_view()),
     path("qr-verify/bulk-payment/<uuid:bulk_payment_id>/", views.QRVerifyBulkPaymentView.as_view()),
     path("qr-scan/", views.QRScanLookupView.as_view()),
+
+    path("modules/settings/", ModuleSettingsView.as_view()),
+    path("modules/enabled/", EnabledModulesView.as_view()),
 
     # =========================================================================
     # API Endpoints

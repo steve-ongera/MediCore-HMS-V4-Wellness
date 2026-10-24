@@ -176,6 +176,12 @@ export const getVisit = (id) => unwrap(client.get(`/visits/${id}/`));
 export const registerVisit = (payload) => unwrap(client.post("/visits/", payload));
 export const updateVisit = (id, payload) => unwrap(client.patch(`/visits/${id}/`, payload));
 
+
+export const getModuleSettings = (params) => unwrap(client.get(`/modules/settings/${qs(params)}`));
+export const saveModuleSettings = (payload) => unwrap(client.put("/modules/settings/", payload));
+export const getEnabledModules = () => unwrap(client.get("/modules/enabled/"));
+
+
 // ===========================================================================
 // BILLING
 // ===========================================================================
@@ -204,6 +210,8 @@ export const saveVitals = (payload) => unwrap(client.post("/vitals/", payload));
 // ICD-10
 // ===========================================================================
 export const lookupIcd10 = (query) => unwrap(client.get(`/icd10/lookup/${qs({ q: query })}`));
+export const autocompleteIcd10 = (query) => unwrap(client.get(`/icd10/autocomplete/${qs({ q: query })}`));
+export const quickAddIcd10 = (payload) => unwrap(client.post("/icd10/quick-add/", payload));
 
 // ADMIN MANAGEMENT OF IC10 CODES 
 export const getICD10CodesPaginated = (params) => unwrap(client.get(`/icd10/${qs(params)}`));

@@ -323,6 +323,34 @@ class ICD10CodeSerializer(serializers.ModelSerializer):
         fields = ["code", "description", "category"]
 
 
+import re
+
+class QuickAddICD10Serializer(serializers.Serializer):
+    """Lets clinical staff add an ICD-10 code that is missing from the catalogue."""
+    code = serializers.CharField(max_length=10)
+    description = serializers.CharField(max_length=500)
+    category = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+    # A09, A09.0, S72.001A ...
+    CODE_RE = re.compile(r"^[A-Z][0-9][0-9A-Z](\.[0-9A-Z]{1,4})?$")
+
+    def validate_code(self, value):
+        value = value.strip().upper()
+        if not self.CODE_RE.match(value):
+            raise serializers.ValidationError(
+                "Use the ICD-10 format, e.g. A09 or A09.0 (a letter, two characters, optional . and up to 4 more)."
+            )
+        return value
+
+    def validate_description(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Description is required.")
+        return value
+
+    def validate_category(self, value):
+        return value.strip()
+    
 # ---------------------------------------------------------------------------
 # Consultation
 # ---------------------------------------------------------------------------

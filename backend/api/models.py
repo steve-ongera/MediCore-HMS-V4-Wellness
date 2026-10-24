@@ -931,4 +931,23 @@ class BulkPaymentLine(BaseModel):
  
     def __str__(self):
         return f"{self.invoice.invoice_number} - KES {self.amount_applied}"
+
+
+class ModuleSetting(models.Model):
+    """
+    branch=NULL  -> group-wide default
+    branch=<id>  -> override for that branch
+    Absence of a row means "enabled".
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey("branches.Branch", null=True, blank=True,
+                               on_delete=models.CASCADE, related_name="module_settings")
+    module_key = models.CharField(max_length=50)
+    is_enabled = models.BooleanField(default=True)
+    updated_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "module_settings"
+        unique_together = ("branch", "module_key")
  

@@ -53,7 +53,7 @@ from api.serializers import (
     SupplierSerializer, MedicineSerializer, MedicineBatchSerializer, StockTransactionSerializer,
     PharmacyDispenseSerializer, AuditLogSerializer, OTCSaleSerializer, OTCSaleCreateSerializer,
     TransactionSerializer, CreateBulkPaymentSerializer, BulkPaymentLineSerializer , BulkPaymentSerializer , PrepareDispenseSerializer,
-    ConsultationCompleteSerializer, QuickAddMedicineSerializer , QuickAddLabTestSerializer , SetMedicineStockSerializer ,
+    ConsultationCompleteSerializer, QuickAddMedicineSerializer , QuickAddLabTestSerializer , SetMedicineStockSerializer , QuickAddICD10Serializer,
 )
 from api.utils import generate_qr_code
 from datetime import date, timedelta
@@ -967,26 +967,101 @@ class VitalSignsViewSet(BaseModelViewSet):
 # ---------------------------------------------------------------------------
 # ICD-10
 # ---------------------------------------------------------------------------
+ICD10_ADD_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
+    Role.HEALTH_RECORDS_OFFICER, Role.MEDICAL_RECORDS_OFFICER,
+)
+
+
+class CanAddIcd10Code(BasePermission):
+    """Clinical / records / admin roles may add a missing ICD-10 code."""
+    message = "You are not permitted to add ICD-10 codes."
+
+    def has_permission(self, request, view):
+        u = request.user
+        return bool(u and u.is_authenticated and u.role in ICD10_ADD_ROLES)
+
+
+class DuplicateIcd10Error(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This ICD-10 code already exists."
+    default_code = "duplicate_icd10"
+
+
 class ICD10CodeViewSet(BaseModelViewSet):
     queryset = ICD10Code.objects.all()
     serializer_class = ICD10CodeSerializer
     permission_classes = []
     search_fields = ["code", "description"]
     lookup_field = "code"
-    filterset_fields = []  # add ["category"] here if that field exists on your model
+    filterset_fields = []
+
+    AUTOCOMPLETE_BROWSE_LIMIT = 2500
+    AUTOCOMPLETE_SEARCH_LIMIT = 30
+
+    def get_permissions(self):
+        if self.action == "autocomplete":
+            return [IsAuthenticated()]
+        if self.action == "quick_add":
+            return [IsAuthenticated(), CanAddIcd10Code()]
+        return super().get_permissions()
 
     @action(detail=False, methods=["get"], url_path="lookup")
     def lookup(self, request):
-        """Autocomplete: search by code or description. e.g. ?q=A09"""
+        """Legacy autocomplete: search by code or description. e.g. ?q=A09"""
         query = request.query_params.get("q", "").strip()
         results = ICD10Code.objects.filter(Q(code__istartswith=query) | Q(description__icontains=query))[:20]
         return Response(ICD10CodeSerializer(results, many=True).data)
-    
-    def get_queryset(self):
-        qs = super().get_queryset()
-        # Supports ?search= for code/description matching, handled by
-        # search_fields above via your existing SearchFilter backend.
-        return qs
+
+    @action(detail=False, methods=["get"], url_path="autocomplete")
+    def autocomplete(self, request):
+        """
+        GET /icd10/autocomplete/?q=<text>
+
+        * q empty -> browse mode: first AUTOCOMPLETE_BROWSE_LIMIT codes, by code.
+        * q given -> every word must match the code or the description.
+                     Exact code first, then codes starting with q, then the rest.
+        """
+        from django.db.models import Case, When, Value, IntegerField
+
+        query = request.query_params.get("q", "").strip()
+        results = ICD10Code.objects.all()
+
+        if query:
+            for term in query.split():
+                results = results.filter(Q(code__icontains=term) | Q(description__icontains=term))
+            results = results.annotate(
+                rank=Case(
+                    When(code__iexact=query, then=Value(0)),
+                    When(code__istartswith=query, then=Value(1)),
+                    default=Value(2),
+                    output_field=IntegerField(),
+                )
+            ).order_by("rank", "code")
+            limit = self.AUTOCOMPLETE_SEARCH_LIMIT
+        else:
+            results = results.order_by("code")
+            limit = self.AUTOCOMPLETE_BROWSE_LIMIT
+
+        return Response(ICD10CodeSerializer(results[:limit], many=True).data)
+
+    @action(detail=False, methods=["post"], url_path="quick-add")
+    def quick_add(self, request):
+        """POST /icd10/quick-add/  { code, description, category? }"""
+        serializer = QuickAddICD10Serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        existing = ICD10Code.objects.filter(code__iexact=d["code"]).first()
+        if existing:
+            raise DuplicateIcd10Error(
+                f'{existing.code} ("{existing.description}") already exists. Search for it and select it instead.'
+            )
+
+        obj = ICD10Code.objects.create(
+            code=d["code"], description=d["description"], category=d.get("category", ""),
+        )
+        return Response(ICD10CodeSerializer(obj).data, status=status.HTTP_201_CREATED)
 
 
 # ---------------------------------------------------------------------------

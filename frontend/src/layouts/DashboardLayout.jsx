@@ -1,9 +1,9 @@
 // src/layouts/DashboardLayout.jsx
 import { useContext, useState } from "react";
-import { Outlet } from "react-router-dom";
 import Navbar from "../components/Navbar.jsx";
 import Sidebar from "../components/Sidebar.jsx";
 import FlashNotifications from "../components/FlashNotifications.jsx";
+import ModuleGate from "../components/ModuleGate.jsx";
 import { SidebarContext } from "../context/SidebarContext.jsx";
 
 export default function DashboardLayout() {
@@ -27,7 +27,9 @@ export default function DashboardLayout() {
       <div className="app-main">
         <Navbar onToggleSidebar={toggleSidebar} />
         <main className="app-content">
-          <Outlet />
+          {/* Replaces <Outlet />: renders the page, or redirects to /dashboard
+              if the URL belongs to a module this facility has switched off. */}
+          <ModuleGate />
         </main>
       </div>
     </div>

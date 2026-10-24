@@ -10,6 +10,7 @@ import { ROLES } from "./utils/roles.js";
 import Login from "./pages/auth/Login.jsx";
 import Unauthorized from "./pages/auth/Unauthorized.jsx";
 import NotFound from "./pages/NotFound.jsx";
+import ModuleSettings from "./pages/settings/ModuleSettings.jsx";
 
 import Dashboard from "./pages/dashboard/Dashboard.jsx";
 import ReceptionistDashboard from "./pages/dashboard/ReceptionistDashboard.jsx";
@@ -905,6 +906,14 @@ export default function App() {
         <Route path="/tickets/:id" element={<ProtectedRoute><TicketDetail /></ProtectedRoute>} />
 
         <Route path="/settings/license" element={<ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN]}><LicenseStatus /></ProtectedRoute>} />
+        <Route
+          path="/settings/modules"
+          element={
+            <ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN, ROLES.GROUP_ADMIN]}>
+              <ModuleSettings />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/settings/icd10-codes" element={<ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER]}><ICD10Management /></ProtectedRoute>} />
 
         <Route path="/moh/opd" element={<ProtectedRoute allowedRoles={[ROLES.SUPER_ADMIN, ROLES.HEALTH_RECORDS_OFFICER, ROLES.MEDICAL_RECORDS_OFFICER, ROLES.ACCOUNTANT]}><OPDReport /></ProtectedRoute>} />

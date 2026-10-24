@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth, ROLES } from "../context/AuthContext";
+import { useModules } from "../context/ModulesContext";
 import medicoreLogo from "../assets/logo.png";
 
 // Each link declares which roles can see it. Omit `roles` to show it to
 // everyone (Super Admin always sees everything, per useAuth().hasRole).
 // IMPORTANT: keep these in sync with the `allowedRoles` enforced on each
-// route in App.jsx — a mismatch means a user either sees a link that 404s
-// into Unauthorized, or a route they can access never shows in the nav.
+// route in App.jsx.
+//
+// Module on/off switching needs NO per-link changes here: links are hidden
+// automatically when their path falls under a disabled module's prefix.
 const NAV_GROUPS = [
   {
     label: "Overview",
@@ -27,7 +30,7 @@ const NAV_GROUPS = [
     label: "Billing",
     roles: [ROLES.CASHIER],
     links: [
-      { to: "/billing", label: "Billing", icon: "bi-cash-stack" },
+      // { to: "/billing", label: "Billing", icon: "bi-cash-stack" },
       { to: "/billing/bulk-payment", label: "Bulk Payment", icon: "bi-stack" },
       { to: "/billing/bulk-payments", label: "Bulk Payments List", icon: "bi-list-ul" },
       { to: "/billing/walk-in-sale", label: "Walk-in Sale / POS", icon: "bi-bag-check" },
@@ -61,12 +64,12 @@ const NAV_GROUPS = [
   },
   {
     label: "Inpatient",
-    roles: [ROLES.RECEPTIONIST, ROLES.NURSE, ROLES.DOCTOR , ROLES.SUPER_ADMIN  ],
+    roles: [ROLES.RECEPTIONIST, ROLES.NURSE, ROLES.DOCTOR, ROLES.SUPER_ADMIN],
     links: [
       { to: "/inpatient", label: "Ward Board", icon: "bi-hospital" },
-      { to: "/inpatient/admissions", label: "Admissions", icon: "bi-clipboard2-pulse" , roles: [ROLES.NURSE, ROLES.DOCTOR] },
+      { to: "/inpatient/admissions", label: "Admissions", icon: "bi-clipboard2-pulse", roles: [ROLES.NURSE, ROLES.DOCTOR] },
       { to: "/inpatient/admit", label: "Admit Patient", icon: "bi-person-plus-fill", roles: [ROLES.RECEPTIONIST, ROLES.NURSE, ROLES.DOCTOR] },
-      { to: "/inpatient/beds", label: "Bed Management", icon: "bi-grid-3x3-gap", roles: [ROLES.SUPER_ADMIN , ROLES.IT_SUPPORT_OFFICER] },
+      { to: "/inpatient/beds", label: "Bed Management", icon: "bi-grid-3x3-gap", roles: [ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER] },
     ],
   },
   {
@@ -93,13 +96,13 @@ const NAV_GROUPS = [
   },
   {
     label: "Pharmacy",
-    roles: [ROLES.PHARMACIST  ],
+    roles: [ROLES.PHARMACIST],
     links: [
       { to: "/pharmacy", label: "Pharmacy", icon: "bi-capsule" },
       { to: "/inventory", label: "Inventory", icon: "bi-box-seam", roles: [ROLES.PHARMACIST] },
-      { to: "/suppliers", label: "Suppliers", icon: "bi-truck", roles: [ROLES.PHARMACIST , ROLES.PROCUREMENT_OFFICER] },
-      { to: "/pharmacy/reports", label: "My Reports", icon: "bi-graph-up" , roles: [ROLES.PHARMACIST , ROLES.PROCUREMENT_OFFICER] },
-      { to: "/pharmacy/alerts", label: "Expiry & Stock Alerts", icon: "bi-exclamation-triangle", roles: [ROLES.PHARMACIST , ROLES.PROCUREMENT_OFFICER] },
+      { to: "/suppliers", label: "Suppliers", icon: "bi-truck", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
+      { to: "/pharmacy/reports", label: "My Reports", icon: "bi-graph-up", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
+      { to: "/pharmacy/alerts", label: "Expiry & Stock Alerts", icon: "bi-exclamation-triangle", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
       { to: "/pharmacy/admission-orders", label: "Admission Medicine Orders", icon: "bi-hospital" },
       { to: "/pharmacy/emergency-orders", label: "Emergency Medicine Orders", icon: "bi-heart-pulse-fill" },
     ],
@@ -117,9 +120,7 @@ const NAV_GROUPS = [
   {
     label: "Insights",
     roles: [ROLES.ACCOUNTANT],
-    links: [
-      { to: "/reports", label: "Reports", icon: "bi-bar-chart-line" },
-    ],
+    links: [{ to: "/reports", label: "Reports", icon: "bi-bar-chart-line" }],
   },
   {
     label: "Revenue Leakage",
@@ -143,7 +144,7 @@ const NAV_GROUPS = [
   },
   {
     label: "Insurance / SHA",
-    roles: [ ROLES.CASHIER],
+    roles: [ROLES.CASHIER],
     links: [
       { to: "/insurance/policies", label: "Patient Policies", icon: "bi-shield-check" },
       { to: "/insurance/claims", label: "Claims", icon: "bi-file-earmark-medical", roles: [ROLES.CASHIER] },
@@ -153,9 +154,7 @@ const NAV_GROUPS = [
   {
     label: "eTIMS (KRA)",
     roles: [ROLES.ACCOUNTANT],
-    links: [
-      { to: "/etims/receipts", label: "Fiscalized Receipts", icon: "bi-qr-code" },
-    ],
+    links: [{ to: "/etims/receipts", label: "Fiscalized Receipts", icon: "bi-qr-code" }],
   },
   {
     label: "Executive Dashboard",
@@ -177,7 +176,7 @@ const NAV_GROUPS = [
   },
   {
     label: "Procurement",
-    roles: [ROLES.PROCUREMENT_OFFICER , ROLES.IT_SUPPORT_OFFICER , ROLES.ACCOUNTANT , ROLES.DOCTOR , ROLES.CASHIER, ROLES.PHARMACIST , ROLES.AMBULANCE_DISPATCHER , ROLES.MORTUARY_ATTENDANT, ROLES.NURSE, ROLES.HR_OFFICER , ROLES.RECEPTIONIST , ROLES.RADIOLOGIST , ROLES.LAB_TECHNOLOGIST, ROLES.SUPER_ADMIN],
+    roles: [ROLES.PROCUREMENT_OFFICER, ROLES.IT_SUPPORT_OFFICER, ROLES.ACCOUNTANT, ROLES.DOCTOR, ROLES.CASHIER, ROLES.PHARMACIST, ROLES.AMBULANCE_DISPATCHER, ROLES.MORTUARY_ATTENDANT, ROLES.NURSE, ROLES.HR_OFFICER, ROLES.RECEPTIONIST, ROLES.RADIOLOGIST, ROLES.LAB_TECHNOLOGIST, ROLES.SUPER_ADMIN],
     links: [
       { to: "/procurement/requisitions", label: "Requisitions", icon: "bi-clipboard2-check", roles: [ROLES.PROCUREMENT_OFFICER] },
       { to: "/procurement/orders", label: "Purchase Orders", icon: "bi-cart4", roles: [ROLES.PROCUREMENT_OFFICER] },
@@ -223,7 +222,7 @@ const NAV_GROUPS = [
     ],
   },
   {
-  label: "Care Coordination",
+    label: "Care Coordination",
     roles: [ROLES.DOCTOR, ROLES.NURSE, ROLES.HEALTH_RECORDS_OFFICER, ROLES.MEDICAL_RECORDS_OFFICER],
     links: [
       { to: "/care-coordination", label: "Dashboard", icon: "bi-clipboard2-pulse" },
@@ -297,7 +296,7 @@ const NAV_GROUPS = [
   },
   {
     label: "ICU / HDU",
-    roles: [ROLES.NURSE, ROLES.DOCTOR , ROLES.RECEPTIONIST],
+    roles: [ROLES.NURSE, ROLES.DOCTOR, ROLES.RECEPTIONIST],
     links: [
       { to: "/icu", label: "ICU Board", icon: "bi-activity" },
       { to: "/icu/admit", label: "Admit to ICU", icon: "bi-plus-circle" },
@@ -350,12 +349,14 @@ const NAV_GROUPS = [
     label: "Administration",
     roles: [],
     links: [
-      { to: "/audit-logs", label: "Audit Log", icon: "bi-journal-text" , roles: [ROLES.IT_SUPPORT_OFFICER]  },
-      { to: "/settings/sessions", label: "Device & Session Monitoring", icon: "bi-shield-lock" , roles: [ROLES.IT_SUPPORT_OFFICER]  },
-      { to: "/settings/security-audit", label: "Security Audit Log", icon: "bi-clipboard2-pulse" , roles: [ROLES.IT_SUPPORT_OFFICER]  },
-      { to: "/users", label: "Staff", icon: "bi-person-badge", roles: [ROLES.IT_SUPPORT_OFFICER]  },
-      { to: "/departments", label: "Departments", icon: "bi-building" , roles: [ROLES.IT_SUPPORT_OFFICER] },
-      { to: "/settings/test-catalog", label: "Test Catalog", icon: "bi-clipboard2-data" , roles: [ROLES.IT_SUPPORT_OFFICER] },
+      // No `roles` on this one -> inherits the group's [] -> Super Admin only.
+      { to: "/settings/modules", label: "Modules (Customize HMIS)", icon: "bi-toggles" },
+      { to: "/audit-logs", label: "Audit Log", icon: "bi-journal-text", roles: [ROLES.IT_SUPPORT_OFFICER] },
+      { to: "/settings/sessions", label: "Device & Session Monitoring", icon: "bi-shield-lock", roles: [ROLES.IT_SUPPORT_OFFICER] },
+      { to: "/settings/security-audit", label: "Security Audit Log", icon: "bi-clipboard2-pulse", roles: [ROLES.IT_SUPPORT_OFFICER] },
+      { to: "/users", label: "Staff", icon: "bi-person-badge", roles: [ROLES.IT_SUPPORT_OFFICER] },
+      { to: "/departments", label: "Departments", icon: "bi-building", roles: [ROLES.IT_SUPPORT_OFFICER] },
+      { to: "/settings/test-catalog", label: "Test Catalog", icon: "bi-clipboard2-data", roles: [ROLES.IT_SUPPORT_OFFICER] },
       { to: "/settings/icd10-codes", label: "ICD-10 Codes", icon: "bi-clipboard2-data", roles: [ROLES.IT_SUPPORT_OFFICER] },
       { to: "/insurance/insurers", label: "Insurers", icon: "bi-shield-check" },
       { to: "/etims/config", label: "eTIMS Settings", icon: "bi-gear-fill" },
@@ -376,15 +377,14 @@ const NAV_GROUPS = [
   {
     label: "Communication",
     roles: [ROLES.SUPER_ADMIN, ROLES.HR_OFFICER],
-    links: [
-      { to: "/announcements/manage", label: "Send Announcement", icon: "bi-megaphone-fill" },
-    ],
+    links: [{ to: "/announcements/manage", label: "Send Announcement", icon: "bi-megaphone-fill" }],
   },
   {
     label: "Group Management",
     roles: [ROLES.GROUP_ADMIN],
     links: [
       { to: "/branches", label: "Branch Management", icon: "bi-diagram-3" },
+      { to: "/settings/modules", label: "Modules (Customize HMIS)", icon: "bi-toggles" },
       { to: "/executive", label: "Group Executive Dashboard", icon: "bi-graph-up-arrow" },
     ],
   },
@@ -406,12 +406,12 @@ const NAV_GROUPS = [
 ];
 
 // A group only becomes a collapsible dropdown once a given user can
-// actually see more than this many links in it — small groups (1-2 links)
-// always render flat with no toggle, regardless of role.
+// actually see more than this many links in it.
 const COLLAPSE_THRESHOLD = 2;
 
 export default function Sidebar({ onNavigate }) {
   const { user, hasRole } = useAuth();
+  const { isPathEnabled, disabledPaths } = useModules();
   const location = useLocation();
   const scrollRef = useRef(null);
 
@@ -423,15 +423,18 @@ export default function Sidebar({ onNavigate }) {
 
   const visibleGroups = useMemo(() => {
     return NAV_GROUPS.map((group) => {
-      const visibleLinks = group.links.filter((link) => canSee(link.roles ?? group.roles));
+      const visibleLinks = group.links.filter(
+        (link) => canSee(link.roles ?? group.roles) && isPathEnabled(link.to)
+      );
       return {
         label: group.label,
         visibleLinks,
         isCollapsible: visibleLinks.length > COLLAPSE_THRESHOLD,
       };
+      // Groups left with zero links are dropped, so the whole section disappears.
     }).filter((group) => group.visibleLinks.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user, disabledPaths]);
 
   const activeGroupLabel = useMemo(() => {
     const isLinkActive = (to) =>
@@ -442,16 +445,11 @@ export default function Sidebar({ onNavigate }) {
     return match ? match.label : null;
   }, [location.pathname, visibleGroups]);
 
-  // ---- Open-by-default behavior ----
-  // Every collapsible group is OPEN by default. We only track which
-  // groups the user has explicitly CLOSED, instead of tracking a single
-  // "open" group. This lets multiple dropdowns stay expanded at once,
-  // and a group only collapses when the user deliberately toggles it shut.
+  // Every collapsible group is OPEN by default; we only track the ones
+  // the user has explicitly closed.
   const [closedGroups, setClosedGroups] = useState(() => new Set());
 
-  // If the active route lives inside a group the user had closed, force
-  // it back open so the current page is never hidden inside a collapsed
-  // dropdown. This never closes any other group.
+  // Keep the group containing the current page open.
   useEffect(() => {
     if (!activeGroupLabel) return;
     setClosedGroups((prev) => {
@@ -485,7 +483,7 @@ export default function Sidebar({ onNavigate }) {
     <nav className="sidebar__nav">
       {links.map((link) => (
         <NavLink
-          key={link.to}
+          key={link.to + link.label}
           to={link.to}
           end
           className={({ isActive }) => `sidebar__link${isActive ? " is-active" : ""}`}
@@ -508,9 +506,9 @@ export default function Sidebar({ onNavigate }) {
           alt="Medicore HMIS"
           style={{
             height: 34,
-            width: 'auto',
-            borderRadius: '5px',
-            flexShrink: 0
+            width: "auto",
+            borderRadius: "5px",
+            flexShrink: 0,
           }}
         />
         <span className="sidebar__brand-text">Medicore HMIS</span>
