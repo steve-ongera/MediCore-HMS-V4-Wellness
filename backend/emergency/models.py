@@ -21,7 +21,12 @@ class BayStatus(models.TextChoices):
 
 
 class EmergencyBay(BaseModel):
-    bay_number = models.CharField(max_length=20, unique=True)
+    bay_number = models.CharField(max_length=20)          # removed unique=True
+    branch = models.ForeignKey(
+        "branches.Branch", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="emergency_bays",
+        help_text="Which branch this bay physically belongs to.",
+    )
     zone = models.CharField(max_length=20, choices=BayZone.choices, default=BayZone.GENERAL)
     hourly_rate = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
     status = models.CharField(max_length=20, choices=BayStatus.choices, default=BayStatus.AVAILABLE)
@@ -29,9 +34,15 @@ class EmergencyBay(BaseModel):
 
     class Meta:
         db_table = "emergency_bays"
-
-    def __str__(self):
-        return f"{self.zone} - Bay {self.bay_number}"
+        constraints = [
+            # Soft-deleted bays don't block re-using a bay number, so deleted
+            # rows keep their real number in visit history.
+            models.UniqueConstraint(
+                fields=["branch", "bay_number"],
+                condition=models.Q(is_deleted=False),
+                name="uniq_active_emergency_bay_per_branch",
+            ),
+        ]
 
 
 class TriageLevel(models.IntegerChoices):

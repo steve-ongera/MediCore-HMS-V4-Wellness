@@ -265,3 +265,4 @@ PACS_ORTHANC_USERNAME = config("PACS_ORTHANC_USERNAME", default="")
 PACS_ORTHANC_PASSWORD = config("PACS_ORTHANC_PASSWORD", default="")
 
 FOLLOW_UP_MAX_DAYS = 14
+BILL_ADJUSTMENT_VALID_DAYS = 7   # how long an approval stays usable (default 7)

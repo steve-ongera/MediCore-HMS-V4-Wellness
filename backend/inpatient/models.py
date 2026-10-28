@@ -357,3 +357,24 @@ class InpatientProcedure(BaseModel):
 
     def __str__(self):
         return f"{self.procedure.name} - {self.admission.admission_number}"
+
+
+class AdmissionDiagnosis(BaseModel):
+    admission = models.ForeignKey(Admission, on_delete=models.CASCADE, related_name="diagnoses")
+    icd10 = models.ForeignKey(ICD10Code, null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="admission_diagnoses")
+    # Snapshot, so the record doesn't change if the master code is edited later.
+    code = models.CharField(max_length=10)
+    description = models.CharField(max_length=500)
+    is_primary = models.BooleanField(default=False)
+    notes = models.CharField(max_length=255, blank=True)
+    diagnosed_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL,
+                                     related_name="admission_diagnoses_made")
+    diagnosed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "admission_diagnoses"
+        ordering = ["-is_primary", "diagnosed_at"]
+
+    def __str__(self):
+        return f"{self.code} - {self.admission.admission_number}"

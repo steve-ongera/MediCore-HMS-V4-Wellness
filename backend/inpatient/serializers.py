@@ -3,7 +3,7 @@ from decimal import Decimal
 from api.models import Invoice, InvoiceSourceType
 from .models import (
     Ward, Bed, Admission, BedTransfer, WardRound, NursingNote,
-    InpatientVitals, MedicationOrder, MedicationAdministration, BedCharge, ProcedureCatalog, InpatientProcedure
+    InpatientVitals, MedicationOrder, MedicationAdministration, BedCharge, ProcedureCatalog, InpatientProcedure , AdmissionDiagnosis,
 )
 from api.models import LabOrder, RadiologyOrder
 
@@ -98,7 +98,25 @@ class MedicationOrderSerializer(serializers.ModelSerializer):
     is_currently_due = serializers.BooleanField(read_only=True)
     next_due_at = serializers.DateTimeField(read_only=True)
     last_administered_at = serializers.DateTimeField(read_only=True)
-
+ 
+    # NEW - amount is per dose (billed on every administration)
+    unit_price = serializers.DecimalField(source="medicine.unit_price", max_digits=12, decimal_places=2, read_only=True)
+    total_amount = serializers.SerializerMethodField()
+    has_administrations = serializers.SerializerMethodField()
+    is_locked = serializers.SerializerMethodField()
+ 
+    def get_total_amount(self, obj):
+        return str(obj.medicine.unit_price * obj.quantity)
+ 
+    def get_has_administrations(self, obj):
+        # .all() so a prefetch_related("administrations") is reused (no extra query)
+        return len(obj.administrations.all()) > 0
+ 
+    def get_is_locked(self, obj):
+        # An inpatient order can be adjusted while it is active; only a
+        # discontinued order is frozen.
+        return not obj.is_active
+ 
     class Meta:
         model = MedicationOrder
         fields = [
@@ -106,10 +124,11 @@ class MedicationOrderSerializer(serializers.ModelSerializer):
             "dosage", "route", "frequency", "quantity", "start_date", "end_date",
             "is_active", "ordered_by", "ordered_by_name", "ordered_by_role",
             "is_currently_due", "next_due_at", "last_administered_at",
+            "unit_price", "total_amount", "has_administrations", "is_locked",   # NEW
         ]
         read_only_fields = ["id", "start_date", "ordered_by"]
 
-
+ 
 class MedicationAdministrationSerializer(serializers.ModelSerializer):
     administered_by_name = serializers.CharField(source="administered_by.get_full_name", read_only=True)
     administered_by_role = serializers.CharField(source="administered_by.role", read_only=True)
@@ -131,6 +150,24 @@ class BedChargeSerializer(serializers.ModelSerializer):
         model = BedCharge
         fields = ["id", "admission", "bed", "bed_label", "charge_date", "amount", "invoice"]
         read_only_fields = ["id", "invoice"]
+
+
+
+
+class AdmissionDiagnosisSerializer(serializers.ModelSerializer):
+    diagnosed_by_name = serializers.CharField(source="diagnosed_by.get_full_name", read_only=True)
+
+    class Meta:
+        model = AdmissionDiagnosis
+        fields = ["id", "admission", "icd10", "code", "description", "is_primary",
+                  "notes", "diagnosed_by", "diagnosed_by_name", "diagnosed_at"]
+        read_only_fields = fields
+
+
+class AddAdmissionDiagnosisSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=10)
+    is_primary = serializers.BooleanField(default=False)
+    notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
 
 
 class InpatientProcedureSerializer(serializers.ModelSerializer):
@@ -167,6 +204,7 @@ class AdmissionSerializer(serializers.ModelSerializer):
     medication_orders = MedicationOrderSerializer(many=True, read_only=True)
     bed_transfers = BedTransferSerializer(many=True, read_only=True)
     procedures = InpatientProcedureSerializer(many=True, read_only=True)
+    diagnoses = AdmissionDiagnosisSerializer(many=True, read_only=True)
 
     class Meta:
         model = Admission
@@ -177,7 +215,7 @@ class AdmissionSerializer(serializers.ModelSerializer):
             "admission_diagnosis", "icd10_codes", "admission_date", "expected_discharge_date",
             "status", "discharge_date", "discharge_type", "discharge_summary", "discharge_by",
             "length_of_stay_days", "ward_rounds", "nursing_notes", "vitals",
-            "medication_orders", "bed_transfers", "procedures", "lab_orders", "radiology_orders",
+            "medication_orders", "bed_transfers", "procedures", "lab_orders", "radiology_orders", "diagnoses",
         ]
         read_only_fields = [
             "id", "admission_number", "admitted_by", "admission_date", "status",
@@ -278,3 +316,17 @@ class OrderLabSerializer(serializers.Serializer):
 
 class OrderRadiologySerializer(serializers.Serializer):
     test = serializers.UUIDField()
+
+
+
+class BulkCreateBedsSerializer(serializers.Serializer):
+    ward = serializers.UUIDField()
+    prefix = serializers.CharField(max_length=10, required=False, allow_blank=True, default="")
+    start = serializers.IntegerField(min_value=0, default=1)
+    count = serializers.IntegerField(min_value=1, max_value=100)
+    daily_rate_override = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0"), required=False, allow_null=True
+    )
+
+    def validate_prefix(self, value):
+        return value.strip()

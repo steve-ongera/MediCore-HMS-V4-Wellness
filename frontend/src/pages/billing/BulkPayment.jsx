@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import QRCode from "qrcode"; // npm install qrcode
+import { toast } from "../../context/ToastContext";
 import { getPatients, getOutstandingInvoicesForPatient, createBulkPayment } from "../../services/api";
 import PatientSearch from "../../components/PatientSearch";
 import { formatCurrency, formatDate } from "../../utils/formatters";
+import medicoreLogo from "../../assets/logo.png";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -13,6 +18,315 @@ const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const branchPatientSearch = async (query) => {
   const data = await getPatients({ search: query });
   return data.results ?? data;
+};
+
+// ---------------------------------------------------------------------------
+// BILL PDF — clinic details (same as the receipt page; edit here if they change)
+// ---------------------------------------------------------------------------
+const CLINIC = {
+  name: "WELLNESS MEDICAL CLINIC",
+  addressLine1: "P.O BOX 80700, MOMBASA",
+  addressLine2: "Tel: +254 700 000 000  |  Email: gordon21owens@yahoo.com",
+  motto: "YOUR HEALTH, OUR PRIORITY",
+  footerName: "Wellness Medical Clinic",
+  poweredBy: "Powered by Medicore (www.medicorehmis.com)",
+};
+
+const BL_NAVY = [31, 56, 100];
+const BL_GREY = [242, 242, 242];
+const BL_BORDER = [166, 166, 166];
+const BL_BLACK = [0, 0, 0];
+
+// Unique bill number, e.g. BILL-261025-7K3QX9 (random, not guessable)
+const generateBillNumber = () => {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
+  const bytes = new Uint32Array(6);
+  window.crypto.getRandomValues(bytes);
+  const rand = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+  const d = new Date();
+  const ymd = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  return `BILL-${ymd}-${rand}`;
+};
+
+// Short checksum over the bill's contents: if anyone edits the figures
+// on a copy, the code no longer matches what the QR / records say.
+const checksum = (str) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).toUpperCase().padStart(8, "0");
+};
+
+const getImageBase64 = (url) =>
+  new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = "Anonymous";
+    img.src = url;
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      try {
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+  });
+
+// bill = { billNumber, issuedAt, verifyCode, patient, lines, total }
+const buildBillPdf = async (bill) => {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 10;
+  const year = new Date().getFullYear();
+
+  const qrText = [
+    "WELLNESS MEDICAL CLINIC - PATIENT BILL",
+    `Bill No: ${bill.billNumber}`,
+    `Patient: ${bill.patient.full_name}`,
+    `Hospital No: ${bill.patient.hospital_number}`,
+    `Invoices: ${bill.lines.map((l) => l.invoice_number).join(", ")}`,
+    `Total Outstanding: KES ${bill.total}`,
+    `Issued: ${bill.issuedAt.toISOString()}`,
+    `Code: ${bill.verifyCode}`,
+  ].join("\n");
+
+  const [base64Logo, base64Qr] = await Promise.all([
+    getImageBase64(medicoreLogo),
+    QRCode.toDataURL(qrText, { margin: 1, width: 300, errorCorrectionLevel: "M" }),
+  ]);
+
+  // --- Header ---
+  if (base64Logo) {
+    const props = doc.getImageProperties(base64Logo);
+    const ratio = props.width / props.height || 1;
+    const maxH = 13;
+    const maxW = 28;
+    let drawW = maxH * ratio;
+    let drawH = maxH;
+    if (drawW > maxW) {
+      drawW = maxW;
+      drawH = drawW / ratio;
+    }
+    doc.addImage(base64Logo, "PNG", marginX, 6 + (maxH - drawH) / 2, drawW, drawH);
+  }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(14);
+  doc.setTextColor(...BL_NAVY);
+  doc.text(CLINIC.name, pageWidth / 2, 12, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.5);
+  doc.setTextColor(...BL_BLACK);
+  doc.text(CLINIC.addressLine1, pageWidth / 2, 16.5, { align: "center" });
+  doc.text(CLINIC.addressLine2, pageWidth / 2, 19.5, { align: "center" });
+
+  if (CLINIC.motto) {
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(6.5);
+    doc.setTextColor(110, 110, 110);
+    doc.text(CLINIC.motto, pageWidth / 2, 22.8, { align: "center" });
+  }
+
+  doc.setDrawColor(...BL_NAVY);
+  doc.setLineWidth(0.6);
+  doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
+
+  // --- Title ---
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...BL_NAVY);
+  doc.text("PATIENT BILL / STATEMENT OF ACCOUNT", pageWidth / 2, 31, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.5);
+  doc.setTextColor(...BL_BLACK);
+  doc.text(`Bill No: ${bill.billNumber}`, marginX, 36.5);
+  doc.text(`Date: ${bill.issuedAt.toLocaleString("en-KE")}`, pageWidth - marginX, 36.5, { align: "right" });
+
+  // --- Patient info ---
+  autoTable(doc, {
+    startY: 39.5,
+    margin: { left: marginX, right: marginX },
+    pageBreak: "avoid",
+    body: [
+      ["Patient", bill.patient.full_name || "N/A"],
+      ["Hospital No", bill.patient.hospital_number || "N/A"],
+      ["Phone", bill.patient.phone || "-"],
+      ["Invoices Listed", `${bill.lines.length} invoice(s)`],
+    ],
+    theme: "grid",
+    styles: {
+      font: "helvetica",
+      fontSize: 7.5,
+      cellPadding: 1.3,
+      lineColor: BL_BORDER,
+      lineWidth: 0.2,
+      textColor: BL_BLACK,
+      overflow: "ellipsize",
+    },
+    columnStyles: {
+      0: { fontStyle: "bold", cellWidth: 30, fillColor: BL_GREY },
+      1: { cellWidth: "auto" },
+    },
+  });
+
+  // --- Invoices table ---
+  autoTable(doc, {
+    startY: doc.lastAutoTable.finalY + 3,
+    margin: { top: 14, left: marginX, right: marginX, bottom: 24 },
+    head: [["Invoice #", "Service", "Type", "Date", "Balance"]],
+    body: bill.lines.map((l) => [
+      l.invoice_number || "-",
+      l.description || "-",
+      l.source_type || "-",
+      l.created_at ? formatDate(l.created_at) : "-",
+      formatCurrency(l.balance),
+    ]),
+    theme: "grid",
+    styles: {
+      font: "helvetica",
+      fontSize: 6.8,
+      cellPadding: 1,
+      overflow: "linebreak",
+      textColor: BL_BLACK,
+      lineColor: [191, 191, 191],
+      lineWidth: 0.2,
+      valign: "middle",
+    },
+    headStyles: { fillColor: BL_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: BL_NAVY },
+    alternateRowStyles: { fillColor: BL_GREY },
+    columnStyles: {
+      0: { cellWidth: 24 },
+      1: { cellWidth: "auto" },
+      2: { cellWidth: 18 },
+      3: { cellWidth: 22 },
+      4: { cellWidth: 24, halign: "right", fontStyle: "bold" },
+    },
+  });
+
+  // --- Total outstanding ---
+  autoTable(doc, {
+    startY: doc.lastAutoTable.finalY + 3,
+    margin: { left: pageWidth / 2 - 10, right: marginX },
+    pageBreak: "avoid",
+    body: [["Total Outstanding", formatCurrency(bill.total)]],
+    theme: "grid",
+    styles: {
+      font: "helvetica",
+      fontSize: 8.5,
+      cellPadding: 1.3,
+      lineColor: BL_BORDER,
+      lineWidth: 0.2,
+      textColor: BL_BLACK,
+      fontStyle: "bold",
+    },
+    columnStyles: { 0: { fillColor: BL_GREY, cellWidth: 34 }, 1: { halign: "right" } },
+  });
+
+  // --- Discount / waiver request (filled by hand by the approving officer) ---
+  autoTable(doc, {
+    startY: doc.lastAutoTable.finalY + 4,
+    margin: { left: marginX, right: marginX },
+    pageBreak: "avoid",
+    head: [[{ content: "FOR OFFICIAL USE - DISCOUNT / WAIVER REQUEST", colSpan: 2 }]],
+    body: [
+      ["Discount approved (KES)", ""],
+      ["Waiver approved (KES)", ""],
+      ["Reason / Remarks", ""],
+    ],
+    theme: "grid",
+    styles: {
+      font: "helvetica",
+      fontSize: 7,
+      cellPadding: 2.2,
+      lineColor: BL_BORDER,
+      lineWidth: 0.2,
+      textColor: BL_BLACK,
+    },
+    headStyles: { fillColor: BL_GREY, textColor: BL_NAVY, fontStyle: "bold", halign: "center" },
+    columnStyles: { 0: { fontStyle: "bold", cellWidth: 38, fillColor: BL_GREY } },
+  });
+
+  // --- Bottom block: QR + stamp, signatures ---
+  const footerLineY = pageHeight - 15;
+  const sigY = footerLineY - 12;
+  const qrSize = 28;
+  const qrX = marginX;
+  const qrY = sigY - qrSize - 10;
+
+  if (doc.lastAutoTable.finalY > qrY - 3) doc.addPage();
+
+  doc.addImage(base64Qr, "PNG", qrX, qrY, qrSize, qrSize);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6);
+  doc.setTextColor(110, 110, 110);
+  doc.text("Scan to view bill details", qrX + qrSize / 2, qrY + qrSize + 3, { align: "center" });
+  doc.text(`Code: ${bill.verifyCode}`, qrX + qrSize / 2, qrY + qrSize + 6, { align: "center" });
+
+  const stampX = qrX + qrSize + 5;
+  const stampWidth = pageWidth - stampX - marginX;
+  doc.setDrawColor(...BL_BLACK);
+  doc.setLineWidth(0.25);
+  doc.rect(stampX, qrY, stampWidth, qrSize);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7);
+  doc.setTextColor(...BL_BLACK);
+  doc.text("Official Clinic Stamp", stampX + stampWidth / 2, qrY + 5, { align: "center" });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6);
+  doc.setTextColor(120, 120, 120);
+  doc.text("(Stamp here)", stampX + stampWidth / 2, qrY + qrSize / 2 + 2, { align: "center" });
+
+  doc.setDrawColor(...BL_BLACK);
+  doc.setLineWidth(0.25);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7);
+  doc.setTextColor(...BL_BLACK);
+  doc.text("Authorised By (Doctor/Admin):", marginX, sigY);
+  doc.line(marginX, sigY + 6, pageWidth / 2 - 3, sigY + 6);
+  doc.text("Patient's Signature:", pageWidth / 2 + 3, sigY);
+  doc.line(pageWidth / 2 + 3, sigY + 6, pageWidth - marginX, sigY + 6);
+
+  // --- Footer on every page ---
+  const totalPages = doc.internal.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(...BL_BLACK);
+    doc.setLineWidth(0.15);
+    doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6);
+    doc.setTextColor(...BL_BLACK);
+    doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, marginX, footerLineY + 4);
+    doc.text(`Bill No: ${bill.billNumber}`, pageWidth - marginX, footerLineY + 4, { align: "right" });
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(5.2);
+    doc.setTextColor(90, 90, 90);
+    doc.text("This is a bill, NOT a receipt. Duplication is prohibited.", marginX, footerLineY + 7.5);
+    if (totalPages > 1) {
+      doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, footerLineY + 7.5, { align: "right" });
+    }
+
+    if (CLINIC.poweredBy) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(5.5);
+      doc.setTextColor(90, 90, 90);
+      doc.text(CLINIC.poweredBy, pageWidth / 2, footerLineY + 11, { align: "center" });
+    }
+  }
+
+  return doc;
 };
 
 export default function BulkPayment() {
@@ -32,8 +346,15 @@ export default function BulkPayment() {
   const [method, setMethod] = useState("CASH");
   const [referenceNumber, setReferenceNumber] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [downloadingBill, setDownloadingBill] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+
+  // Discount / waiver already APPROVED by a doctor / accountant / admin for this
+  // patient. Fetched with the outstanding invoices and applied automatically.
+  const [approvals, setApprovals] = useState([]);
+  const [approvalApplied, setApprovalApplied] = useState(false);
+  const [approvalAutoApplied, setApprovalAutoApplied] = useState(false);
 
   const resetPaymentFields = () => {
     setAmount("");
@@ -41,6 +362,8 @@ export default function BulkPayment() {
     setWaiver("");
     setAdjustmentReason("");
     setReferenceNumber("");
+    setApprovalApplied(false);
+    setApprovalAutoApplied(false);
   };
 
   // Called by <PatientSearch /> when a patient is picked.
@@ -49,11 +372,13 @@ export default function BulkPayment() {
     setSelectedInvoiceIds([]);
     resetPaymentFields();
     setResult(null);
+    setApprovals([]);
     setLoadingInvoices(true);
     setError("");
     try {
       const data = await getOutstandingInvoicesForPatient(patient.id);
       setInvoices(data.invoices);
+      setApprovals(data.adjustment_approvals || []);
     } catch (err) { setError(err.message); } finally { setLoadingInvoices(false); }
   };
 
@@ -80,6 +405,57 @@ export default function BulkPayment() {
   const payFullSelected = () => setAmount(Math.max(round2(selectedTotal - discountNum - waiverNum), 0).toString());
   // "Waive Remaining" = forgive whatever is still unpaid after discount + payment.
   const waiveRemaining = () => setWaiver(Math.max(round2(selectedTotal - discountNum - amountNum), 0).toString());
+
+  // ---- Approved discount / waiver (set up by the doctor / admin) -----------
+  const approvedDiscount = round2(approvals.reduce((sum, a) => sum + Number(a.discount_remaining || 0), 0));
+  const approvedWaiver = round2(approvals.reduce((sum, a) => sum + Number(a.waiver_remaining || 0), 0));
+
+  // Fills the discount / waiver / reason from the approvals, capped at what the
+  // currently selected invoices actually owe.
+  const applyApprovedAdjustment = () => {
+    if (selectedInvoiceIds.length === 0 || approvals.length === 0) return;
+    const d = Math.min(approvedDiscount, selectedTotal);
+    const w = Math.min(approvedWaiver, Math.max(round2(selectedTotal - d), 0));
+    setDiscount(d > 0 ? String(round2(d)) : "");
+    setWaiver(w > 0 ? String(round2(w)) : "");
+    const who = [...new Set(approvals.map((a) => a.approved_by_name).filter(Boolean))].join(", ");
+    const refs = approvals.map((a) => a.reference).join(", ");
+    const why = [...new Set(approvals.map((a) => a.reason).filter(Boolean))].join("; ");
+    setAdjustmentReason(`Approved by ${who || "management"} (${refs}): ${why}`.slice(0, 255));
+    setApprovalApplied(true);
+  };
+
+  // As soon as invoices are ticked and an approval exists, fill it in once.
+  useEffect(() => {
+    if (approvals.length > 0 && selectedInvoiceIds.length > 0 && !approvalAutoApplied) {
+      setApprovalAutoApplied(true);
+      applyApprovedAdjustment();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvals, selectedInvoiceIds, approvalAutoApplied]);
+
+  // Download a bill (PDF) for the ticked invoices — to give to the patient,
+  // e.g. to take to the doctor/admin to request a discount or waiver.
+  const handleDownloadBill = async () => {
+    if (!selectedPatient || selectedInvoiceIds.length === 0) return;
+    setDownloadingBill(true);
+    try {
+      const lines = invoices.filter((inv) => selectedInvoiceIds.includes(inv.id));
+      const total = round2(lines.reduce((sum, inv) => sum + Number(inv.balance), 0));
+      const billNumber = generateBillNumber();
+      const issuedAt = new Date();
+      const verifyCode = checksum(
+        [billNumber, selectedPatient.id, total, issuedAt.toISOString(), ...lines.map((l) => `${l.invoice_number}:${l.balance}`)].join("|")
+      );
+      const doc = await buildBillPdf({ billNumber, issuedAt, verifyCode, patient: selectedPatient, lines, total });
+      doc.save(`Bill_${billNumber}.pdf`);
+    } catch (err) {
+      console.error("Bill error:", err);
+      toast.error("Failed to generate bill.");
+    } finally {
+      setDownloadingBill(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -117,10 +493,12 @@ export default function BulkPayment() {
         adjustment_reason: adjustmentReason.trim(),
         method,
         reference_number: referenceNumber,
+        apply_approvals: approvalApplied && (discountNum > 0 || waiverNum > 0),
       });
       setResult(payment);
       const refreshed = await getOutstandingInvoicesForPatient(selectedPatient.id);
       setInvoices(refreshed.invoices);
+      setApprovals(refreshed.adjustment_approvals || []);
       setSelectedInvoiceIds([]);
       resetPaymentFields();
     } catch (err) { setError(err.message); } finally { setSubmitting(false); }
@@ -194,6 +572,7 @@ export default function BulkPayment() {
                   onClick={() => {
                     setSelectedPatient(null);
                     setInvoices([]);
+                    setApprovals([]);
                     setSelectedInvoiceIds([]);
                     resetPaymentFields();
                   }}
@@ -238,6 +617,19 @@ export default function BulkPayment() {
                     </button>
                     <button className="btn btn-secondary btn-sm" onClick={clearAll}>
                       <i className="bi bi-x-circle  me-1"></i> Clear Selection
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline-primary btn-sm ml-auto"
+                      onClick={handleDownloadBill}
+                      disabled={selectedInvoiceIds.length === 0 || downloadingBill}
+                    >
+                      {downloadingBill ? (
+                        <span className="spinner-border spinner-border-sm me-1" role="status" />
+                      ) : (
+                        <i className="bi bi-file-earmark-pdf me-1"></i>
+                      )}
+                      Download Bill
                     </button>
                   </div>
 
@@ -311,6 +703,46 @@ export default function BulkPayment() {
                 </h5>
               </div>
               <div className="card-body">
+                {approvals.length > 0 && (
+                  <div
+                    className="card"
+                    style={{ borderColor: "var(--success)", background: "var(--success-soft)", marginBottom: "var(--space-4)" }}
+                  >
+                    <div className="card-body">
+                      <div className="flex items-center gap-3 flex-wrap">
+                        <i className="bi bi-patch-check fs-xl"></i>
+                        <div style={{ flex: 1, minWidth: 220 }}>
+                          <div className="font-semibold">Approved discount / waiver on file</div>
+                          <div className="text-sm">
+                            {approvedDiscount > 0 && <>Discount {formatCurrency(approvedDiscount)}</>}
+                            {approvedDiscount > 0 && approvedWaiver > 0 && " · "}
+                            {approvedWaiver > 0 && <>Waiver {formatCurrency(approvedWaiver)}</>}
+                          </div>
+                          {approvals.map((a) => (
+                            <div key={a.id} className="text-sm text-muted">
+                              {a.reference} · approved by {a.approved_by_name || "management"} — {a.reason}
+                            </div>
+                          ))}
+                          <div className="text-sm text-muted" style={{ marginTop: "var(--space-1)" }}>
+                            {selectedInvoiceIds.length === 0
+                              ? "Tick the invoices being paid and it fills in automatically."
+                              : approvalApplied
+                              ? "Applied below. You can re-apply it if you change the selected invoices."
+                              : "Click Apply to use it on the selected invoices."}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={applyApprovedAdjustment}
+                          disabled={selectedInvoiceIds.length === 0}
+                        >
+                          <i className="bi bi-arrow-repeat me-1"></i> {approvalApplied ? "Re-apply" : "Apply"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <form onSubmit={handleSubmit}>
                   <div className="field-row">
                     <div className="field" style={{ marginBottom: 0, flex: 1 }}>

@@ -10,6 +10,14 @@ import { formatDisplayValue } from "../../utils/formatters";
 
 const COLORS = ["#4f46e5", "#16a34a", "#0891b2", "#d97706", "#dc2626", "#64748b", "#9333ea", "#0d9488"];
 
+// Metric card styling: clean white KPI cards (matches the main Dashboard).
+const METRIC_CARD_CSS = `
+  .dm-card{background:var(--bg-card,#fff);border:1px solid #e6ebf1;border-radius:12px;padding:20px;box-shadow:0 1px 2px rgba(15,23,42,.04);display:flex;flex-direction:column;gap:14px;transition:border-color .15s,box-shadow .15s}
+  .dm-card:hover{border-color:#d3dbe5;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+  .dm-card__label{font-size:.82rem;font-weight:500;color:#64748b;line-height:1.3}
+  .dm-card__num{font-size:1.85rem;font-weight:700;line-height:1;letter-spacing:-.02em;color:#0f172a;font-variant-numeric:tabular-nums}
+`;
+
 // Formats numeric chart values (tooltips, axis ticks) with comma separators
 const formatChartValue = (value) => {
   const num = Number(value);
@@ -59,6 +67,8 @@ export default function RoleDashboardBase({ eyebrow, title, subtitle, quickActio
 
   return (
     <>
+      <style>{METRIC_CARD_CSS}</style>
+
       <div className="page-header">
         <div>
           <div className="page-eyebrow">{eyebrow}</div>
@@ -82,9 +92,9 @@ export default function RoleDashboardBase({ eyebrow, title, subtitle, quickActio
 
       <div className="stat-grid" style={{ marginBottom: "var(--space-6)" }}>
         {cards.map((c) => (
-          <div className="stat-card" key={c.label}>
-            <div className="stat-card__top"><span className="stat-card__label">{c.label}</span></div>
-            <div className="stat-card__value">{formatDisplayValue(c.value)}</div>
+          <div className="dm-card" key={c.label}>
+            <span className="dm-card__label">{c.label}</span>
+            <div className="dm-card__num">{formatDisplayValue(c.value)}</div>
           </div>
         ))}
       </div>

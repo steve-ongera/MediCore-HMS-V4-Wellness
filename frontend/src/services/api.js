@@ -217,6 +217,9 @@ export const quickAddIcd10 = (payload) => unwrap(client.post("/icd10/quick-add/"
 export const addEmergencyDiagnosis = (id, payload) => unwrap(client.post(`/emergency-visits/${id}/add-diagnosis/`, payload));
 export const removeEmergencyDiagnosis = (id, diagnosisId) => unwrap(client.delete(`/emergency-visits/${id}/diagnoses/${diagnosisId}/`));
 
+export const addAdmissionDiagnosis = (id, payload) => unwrap(client.post(`/admissions/${id}/add-diagnosis/`, payload));
+export const removeAdmissionDiagnosis = (id, diagnosisId) => unwrap(client.delete(`/admissions/${id}/diagnoses/${diagnosisId}/`));
+
 
 // ADMIN MANAGEMENT OF IC10 CODES 
 export const getICD10CodesPaginated = (params) => unwrap(client.get(`/icd10/${qs(params)}`));
@@ -225,6 +228,12 @@ export const createICD10Code = (payload) => unwrap(client.post("/icd10/", payloa
 export const updateICD10Code = (id, payload) => unwrap(client.patch(`/icd10/${id}/`, payload));
 export const deleteICD10Code = (id) => unwrap(client.delete(`/icd10/${id}/`));
 
+export const updateMedicationOrder = (id, payload) =>
+ unwrap(client.patch(`/medication-orders/${id}/`, payload));
+
+export const updatePrescription = (id, payload) => unwrap(client.patch(`/prescriptions/${id}/`, payload));
+export const updateEmergencyMedicationOrder = (id, payload) =>
+  unwrap(client.patch(`/emergency-medication-orders/${id}/`, payload));
 // ===========================================================================
 // DOCTOR / CONSULTATION
 // ===========================================================================
@@ -238,6 +247,9 @@ export const pauseConsultation = (id, payload) => unwrap(client.post(`/consultat
 export const resumeConsultation = (id) => unwrap(client.post(`/consultations/${id}/resume/`));
 export const completeConsultation = (id, payload = {}) => unwrap(client.post(`/consultations/${id}/complete/`, payload));
 
+
+export const getPreviousConsultations = (patientId) =>
+  unwrap(client.get("/previous-consultations/", { params: { patient: patientId } }));
 export const getPrescriptions = (params) => unwrap(client.get(`/prescriptions/${qs(params)}`));
 export const createPrescription = (payload) => unwrap(client.post("/prescriptions/", payload));
 export const searchMedicines = (query, { includeHidden = false } = {}) =>
@@ -328,6 +340,17 @@ export const getWards = (params) => unwrap(client.get(`/wards/${qs(params)}`));
 export const getWardOccupancy = () => unwrap(client.get("/wards/occupancy/"));
 export const createWard = (payload) => unwrap(client.post("/wards/", payload));
 export const updateWard = (id, payload) => unwrap(client.patch(`/wards/${id}/`, payload));
+
+export const getWardBeds = (id) => unwrap(client.get(`/wards/${id}/beds/`));
+export const bulkCreateBeds = (payload) => unwrap(client.post("/beds/bulk-create/", payload));
+export const deleteWard = (id) => unwrap(client.delete(`/wards/${id}/`));
+
+export const getEmergencyBayOverview = () => unwrap(client.get("/emergency-bays/overview/"));
+export const createEmergencyBay = (payload) => unwrap(client.post("/emergency-bays/", payload));
+export const updateEmergencyBay = (id, payload) => unwrap(client.patch(`/emergency-bays/${id}/`, payload));
+export const deleteEmergencyBay = (id) => unwrap(client.delete(`/emergency-bays/${id}/`));
+export const setEmergencyBayStatus = (id, status) => unwrap(client.post(`/emergency-bays/${id}/set-status/`, { status }));
+
 
 export const getBeds = (params) => unwrap(client.get(`/beds/${qs(params)}`));
 export const getAvailableBeds = (wardId) => unwrap(client.get(`/beds/available/${qs({ ward: wardId })}`));
@@ -568,6 +591,13 @@ export const updatePayslip = (id, payload) => unwrap(client.patch(`/payslips/${i
 export const getPerformanceReviews = (params) => unwrap(client.get(`/performance-reviews/${qs(params)}`));
 export const createPerformanceReview = (payload) => unwrap(client.post("/performance-reviews/", payload));
 
+
+export const getBillAdjustmentPatientSummary = (patientId) => unwrap(client.get(`/bill-adjustments/patient-summary/${qs({ patient: patientId })}`));
+export const createBillAdjustment = (payload) => unwrap(client.post("/bill-adjustments/", payload));
+export const cancelBillAdjustment = (id) => unwrap(client.post(`/bill-adjustments/${id}/cancel/`));
+export const getBillAdjustments = (params) => unwrap(client.get(`/bill-adjustments/${qs(params)}`));
+
+
 export const getDisciplinaryRecords = (params) => unwrap(client.get(`/disciplinary-records/${qs(params)}`));
 export const createDisciplinaryRecord = (payload) => unwrap(client.post("/disciplinary-records/", payload));
 
@@ -579,6 +609,7 @@ export const getAvailableAmbulances = () => unwrap(client.get("/ambulances/avail
 export const createAmbulance = (payload) => unwrap(client.post("/ambulances/", payload));
 export const updateAmbulance = (id, payload) => unwrap(client.patch(`/ambulances/${id}/`, payload));
 
+export const getPatientBilling = (patientId) => unwrap(client.get(`/patients/${patientId}/billing/`));
 export const getAmbulanceCrew = (params) => unwrap(client.get(`/ambulance-crew/${qs(params)}`));
 export const assignCrewMember = (payload) => unwrap(client.post("/ambulance-crew/", payload));
 
@@ -799,6 +830,13 @@ export const getCashierShifts = (params) => unwrap(client.get(`/cashier-shifts/$
 export const getStoreLocations = (params) => unwrap(client.get(`/store-locations/${qs(params)}`));
 export const createStoreLocation = (payload) => unwrap(client.post("/store-locations/", payload));
 export const getLocationStock = (id) => unwrap(client.get(`/store-locations/${id}/stock/`));
+
+
+export const markPrescriptionUnavailable = (id, reason) =>
+  unwrap(client.post(`/prescriptions/${id}/mark-unavailable/`, { reason }));
+export const restorePrescriptionAvailability = (id) =>
+  unwrap(client.post(`/prescriptions/${id}/restore-availability/`));
+
 
 export const getStockTransfers = (params) => unwrap(client.get(`/stock-transfers/${qs(params)}`));
 export const getStockTransfer = (id) => unwrap(client.get(`/stock-transfers/${id}/`));

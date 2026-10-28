@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth, ROLES } from "../context/AuthContext";
 import { useModules } from "../context/ModulesContext";
@@ -34,6 +34,7 @@ const NAV_GROUPS = [
       { to: "/billing/bulk-payment", label: "Bulk Payment", icon: "bi-stack" },
       { to: "/billing/bulk-payments", label: "Bulk Payments List", icon: "bi-list-ul" },
       { to: "/billing/walk-in-sale", label: "Walk-in Sale / POS", icon: "bi-bag-check" },
+      { to: "/bill-adjustments", label: "Waive / Discount", icon: "bi-percent", roles: [ROLES.DOCTOR, ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.GROUP_ADMIN] },
       { to: "/billing/payments", label: "Payments", icon: "bi-receipt" },
       { to: "/billing/till", label: "Cash Till", icon: "bi-safe", roles: [ROLES.CASHIER] },
       { to: "/billing/request-refund", label: "Request Refund", icon: "bi-arrow-counterclockwise", roles: [ROLES.CASHIER] },
@@ -44,9 +45,10 @@ const NAV_GROUPS = [
     label: "Clinical",
     roles: [ROLES.NURSE, ROLES.DOCTOR],
     links: [
-      { to: "/nurse", label: "Triage / Vitals", icon: "bi-heart-pulse", roles: [ROLES.NURSE] },
-      { to: "/doctor/consultations", label: "Consultations", icon: "bi-journal-medical", roles: [ROLES.DOCTOR] },
+      { to: "/nurse", label: "Triage / Vitals", icon: "bi-heart-pulse", roles: [ ROLES.NURSE, ROLES.DOCTOR] },
       { to: "/doctor", label: "My Queue", icon: "bi-clipboard2-pulse", roles: [ROLES.DOCTOR] },
+      { to: "/doctor/consultations", label: "Consultations", icon: "bi-journal-medical", roles: [ROLES.DOCTOR] },
+     
     ],
   },
   {
@@ -409,17 +411,97 @@ const NAV_GROUPS = [
 // actually see more than this many links in it.
 const COLLAPSE_THRESHOLD = 2;
 
-export default function Sidebar({ onNavigate }) {
+// Swipe-to-close tuning (phone / tablet drawer)
+const SWIPE_CLOSE_DISTANCE = 56;   // px dragged left before the drawer closes
+const SWIPE_MAX_VERTICAL = 40;     // ignore mostly-vertical scrolling
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" &&
+  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * Props
+ *  - onNavigate: called when a nav link is tapped (existing behaviour)
+ *  - onClose:    called by the X button, the outside-tap backdrop, a left
+ *                swipe on the drawer and the Escape key. Falls back to
+ *                onNavigate if not provided.
+ *
+ * The X button, backdrop and swipe only exist on phone/tablet (<= 960px);
+ * they are hidden / inert on laptops and desktops.
+ */
+export default function Sidebar({ onNavigate, onClose }) {
   const { user, hasRole } = useAuth();
   const { isPathEnabled, disabledPaths } = useModules();
   const location = useLocation();
   const scrollRef = useRef(null);
+  const asideRef = useRef(null);
+  const touchStart = useRef(null);
 
-  const canSee = (roles) => {
-    if (roles === undefined) return true;
-    if (roles.length === 0) return user?.role === ROLES.SUPER_ADMIN;
-    return hasRole(...roles);
-  };
+  // Use onClose if the layout passes one, otherwise fall back to onNavigate
+  const closeSidebar = onClose ?? onNavigate;
+
+  const isDrawerOpen = () => !!document.querySelector(".app-shell.is-sidebar-open");
+
+  // Escape key closes the drawer (only when it is actually open on phone/tablet)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      if (isDrawerOpen()) closeSidebar?.();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [closeSidebar]);
+
+  // Swipe left on the drawer to close it. Listeners are passive so they never
+  // block the sidebar's own vertical scrolling.
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return undefined;
+
+    const onTouchStart = (e) => {
+      if (!isDrawerOpen() || e.touches.length !== 1) {
+        touchStart.current = null;
+        return;
+      }
+      const t = e.touches[0];
+      touchStart.current = { x: t.clientX, y: t.clientY, done: false };
+    };
+
+    const onTouchMove = (e) => {
+      const start = touchStart.current;
+      if (!start || start.done) return;
+      const t = e.touches[0];
+      const dx = t.clientX - start.x;
+      const dy = Math.abs(t.clientY - start.y);
+      if (dx <= -SWIPE_CLOSE_DISTANCE && dy < SWIPE_MAX_VERTICAL) {
+        start.done = true;
+        closeSidebar?.();
+      }
+    };
+
+    const reset = () => { touchStart.current = null; };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", reset, { passive: true });
+    el.addEventListener("touchcancel", reset, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", reset);
+      el.removeEventListener("touchcancel", reset);
+    };
+  }, [closeSidebar]);
+
+  const canSee = useCallback(
+    (roles) => {
+      if (roles === undefined) return true;
+      if (roles.length === 0) return user?.role === ROLES.SUPER_ADMIN;
+      return hasRole(...roles);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user]
+  );
 
   const visibleGroups = useMemo(() => {
     return NAV_GROUPS.map((group) => {
@@ -460,7 +542,7 @@ export default function Sidebar({ onNavigate }) {
     });
   }, [activeGroupLabel]);
 
-  const toggleGroup = (label) => {
+  const toggleGroup = useCallback((label) => {
     setClosedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(label)) {
@@ -470,12 +552,17 @@ export default function Sidebar({ onNavigate }) {
       }
       return next;
     });
-  };
+  }, []);
 
+  // Bring the active link into view. Smooth when the user allows motion,
+  // instant otherwise (also avoids janky scrolling on low-end phones).
   useEffect(() => {
     const activeLink = scrollRef.current?.querySelector(".sidebar__link.is-active");
     if (activeLink) {
-      activeLink.scrollIntoView({ block: "nearest" });
+      activeLink.scrollIntoView({
+        block: "nearest",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
     }
   }, [location.pathname]);
 
@@ -499,53 +586,71 @@ export default function Sidebar({ onNavigate }) {
   );
 
   return (
-    <aside className="sidebar">
-      <div className="sidebar__brand">
-        <img
-          src={medicoreLogo}
-          alt="Medicore HMIS"
-          style={{
-            height: 34,
-            width: "auto",
-            borderRadius: "5px",
-            flexShrink: 0,
-          }}
-        />
-        <span className="sidebar__brand-text">Medicore HMIS</span>
-      </div>
+    <>
+      {/* Tap anywhere outside the drawer to close it (phone/tablet only) */}
+      <div className="sidebar-backdrop" onClick={closeSidebar} aria-hidden="true" />
 
-      <div className="sidebar__scroll" ref={scrollRef}>
-        {visibleGroups.map((group) => {
-          if (!group.isCollapsible) {
+      <aside className="sidebar" ref={asideRef} aria-label="Main navigation">
+        <div className="sidebar__brand">
+          <img
+            src={medicoreLogo}
+            alt="Medicore HMIS"
+            width={34}
+            height={34}
+            decoding="async"
+            style={{
+              height: 34,
+              width: "auto",
+              borderRadius: "5px",
+              flexShrink: 0,
+            }}
+          />
+          <span className="sidebar__brand-text">Medicore HMIS</span>
+
+          {/* Close (X) button — phone/tablet only */}
+          <button
+            type="button"
+            className="sidebar__close"
+            onClick={closeSidebar}
+            aria-label="Close menu"
+          >
+            <i className="bi bi-x-lg" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="sidebar__scroll" ref={scrollRef}>
+          {visibleGroups.map((group) => {
+            if (!group.isCollapsible) {
+              return (
+                <div className="sidebar__group" key={group.label}>
+                  <div className="sidebar__group-label">{group.label}</div>
+                  {renderLinks(group.visibleLinks)}
+                </div>
+              );
+            }
+
+            const isOpen = !closedGroups.has(group.label);
             return (
               <div className="sidebar__group" key={group.label}>
-                <div className="sidebar__group-label">{group.label}</div>
-                {renderLinks(group.visibleLinks)}
+                <button
+                  type="button"
+                  className={`sidebar__group-header${isOpen ? " is-open" : ""}`}
+                  onClick={() => toggleGroup(group.label)}
+                  aria-expanded={isOpen}
+                >
+                  <span>{group.label}</span>
+                  <i className="bi bi-chevron-right sidebar__group-chevron" aria-hidden="true" />
+                </button>
+                <div className={`sidebar__group-collapse${isOpen ? " is-open" : ""}`}>
+                  {renderLinks(group.visibleLinks)}
+                </div>
               </div>
             );
-          }
+          })}
+        </div>
 
-          const isOpen = !closedGroups.has(group.label);
-          return (
-            <div className="sidebar__group" key={group.label}>
-              <button
-                type="button"
-                className={`sidebar__group-header${isOpen ? " is-open" : ""}`}
-                onClick={() => toggleGroup(group.label)}
-                aria-expanded={isOpen}
-              >
-                <span>{group.label}</span>
-                <i className="bi bi-chevron-right sidebar__group-chevron" aria-hidden="true" />
-              </button>
-              <div className={`sidebar__group-collapse${isOpen ? " is-open" : ""}`}>
-                {renderLinks(group.visibleLinks)}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="sidebar__footer">HMIS v4.0 &middot; Wellness Medical</div>
-    </aside>
+        <div className="sidebar__footer">HMIS v4.0 &middot; Wellness Medical</div>
+      </aside>
+    </>
   );
 }

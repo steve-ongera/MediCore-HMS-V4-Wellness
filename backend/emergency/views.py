@@ -1,10 +1,14 @@
 #emergency/views.py
 from django.db import transaction
 from django.utils import timezone
+from django.db.models import Q, Prefetch
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import ValidationError, NotFound , PermissionDenied
+import re
+from rest_framework.permissions import IsAuthenticated, BasePermission, SAFE_METHODS
+from rest_framework.exceptions import ValidationError, NotFound, PermissionDenied
 
 import uuid
 from decimal import Decimal
@@ -15,29 +19,28 @@ from rest_framework.exceptions import APIException
 from rest_framework.permissions import IsAuthenticated, BasePermission
 
 from api.views import BaseModelViewSet, OutOfStockError
-from api.models import Patient, Invoice, MedicineBatch, StockTransaction, StockTransactionType , Role
+from api.models import (
+    Patient, Invoice, MedicineBatch, StockTransaction, StockTransactionType, Role, ICD10Code,
+)
 from api.serializers import InvoiceSerializer
 from api.permissions import ReadOnlyOrSuperAdmin
 
 
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from api.models import LabTestCatalog
-from rest_framework.exceptions import ValidationError, NotFound
-from api.models import (Patient, Invoice, MedicineBatch, StockTransaction,
-                        StockTransactionType, Role, ICD10Code)
-from .models import EmergencyLabOrder, EmergencyLabOrderStatus, EmergencyLabResult ,  EmergencyDiagnosis
+from .models import EmergencyLabOrder, EmergencyLabOrderStatus, EmergencyLabResult
 from .serializers import (
     EmergencyLabOrderSerializer, OrderEmergencyLabSerializer,
-    EnterEmergencyLabResultSerializer, EmergencyLabResultSerializer, EmergencyDiagnosisSerializer, AddEmergencyDiagnosisSerializer
+    EnterEmergencyLabResultSerializer, EmergencyLabResultSerializer,
 )
 
-from inpatient.models import Bed, BedStatus, Admission
+from inpatient.models import Bed, BedStatus, Admission, AdmissionDiagnosis
 
 from .models import (
     EmergencyBay, BayStatus, EmergencyVisit, EmergencyStatus,
     TriageVitals, EmergencyNote, EmergencyProcedureCatalog, EmergencyProcedure,
     EmergencyProcedureStatus, EmergencyMedicationOrder, EmergencyMedicationAdministration,
-    EmergencyAdministrationStatus, EmergencyBayCharge,
+    EmergencyAdministrationStatus, EmergencyBayCharge, EmergencyDiagnosis,
 )
 from .serializers import (
     EmergencyBaySerializer, EmergencyVisitSerializer, EmergencyVisitListSerializer,
@@ -47,19 +50,117 @@ from .serializers import (
     EmergencyMedicationAdministrationSerializer, DischargeHomeSerializer,
     TransferToAdmissionSerializer, LamaSerializer, DeceasedSerializer,
     AddEmergencyChargeSerializer,
+    EmergencyDiagnosisSerializer, AddEmergencyDiagnosisSerializer,
 )
 from .services import ensure_emergency_visit, raise_emergency_invoice, charge_bay_time, REGISTRATION_FEE
 
 
+# Everyone authenticated can READ bays; only these roles can create/edit/delete.
+EMERGENCY_BAY_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.RECEPTIONIST,
+    Role.SUPER_ADMIN, Role.GROUP_ADMIN, Role.IT_SUPPORT_OFFICER,
+)
+
+
+class CanManageEmergencyBays(BasePermission):
+    message = "You are not permitted to create or edit emergency bays."
+
+    def has_permission(self, request, view):
+        u = request.user
+        if not (u and u.is_authenticated):
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return u.role in EMERGENCY_BAY_ROLES
+
+
+def _natural_key(text):
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", text or "")]
+
+
 class EmergencyBayViewSet(BaseModelViewSet):
-    queryset = EmergencyBay.objects.filter(is_active=True)
+    queryset = EmergencyBay.objects.filter(is_active=True).select_related("branch")
     serializer_class = EmergencyBaySerializer
+    permission_classes = [CanManageEmergencyBays]
     filterset_fields = ["zone", "status"]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(self.request.user)
+        if accessible is not None:
+            qs = qs.filter(branch_id__in=accessible)
+        return qs
+
+    def _branch_id(self):
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(self.request.user)
+        if accessible is None:  # GROUP_ADMIN / superuser
+            branch_id = (
+                self.request.data.get("branch")
+                or self.request.headers.get("X-Branch-Context")
+                or self.request.user.branch_id
+            )
+        else:
+            branch_id = self.request.user.branch_id  # never trust the payload
+        if not branch_id:
+            raise ValidationError({"branch": "No branch selected. Pick a branch first."})
+        return branch_id
+
+    def _assert_unique(self, bay_number, branch_id, exclude_id=None):
+        qs = EmergencyBay.objects.filter(branch_id=branch_id, bay_number__iexact=bay_number)
+        if exclude_id:
+            qs = qs.exclude(pk=exclude_id)
+        if qs.exists():
+            raise ValidationError({"bay_number": f'Bay "{bay_number}" already exists at this branch.'})
+
+    def perform_create(self, serializer):
+        branch_id = self._branch_id()
+        self._assert_unique(serializer.validated_data["bay_number"], branch_id)
+        serializer.save(branch_id=branch_id)
+
+    def perform_update(self, serializer):
+        inst = serializer.instance
+        number = serializer.validated_data.get("bay_number", inst.bay_number)
+        self._assert_unique(number, inst.branch_id, exclude_id=inst.pk)
+        serializer.save(branch_id=inst.branch_id)  # a bay never changes branch
+
+    def _has_active_patient(self, bay):
+        return bay.emergency_visits.filter(status=EmergencyStatus.IN_ED).exists()
+
+    def perform_destroy(self, instance):
+        if instance.status == BayStatus.OCCUPIED or self._has_active_patient(instance):
+            raise ValidationError({
+                "detail": f"Cannot delete Bay {instance.bay_number}: a patient is still in it. "
+                          f"Discharge or transfer the patient first."
+            })
+        instance.soft_delete()  # past ED visits keep their bay reference and history
 
     @action(detail=False, methods=["get"], url_path="available")
     def available(self, request):
         qs = self.get_queryset().filter(status=BayStatus.AVAILABLE)
         return Response(EmergencyBaySerializer(qs, many=True).data)
+
+    @action(detail=False, methods=["get"], url_path="overview")
+    def overview(self, request):
+        """Every bay with the patient currently in it - powers the Bays tab."""
+        bays = sorted(self.get_queryset(), key=lambda b: (b.zone, _natural_key(b.bay_number)))
+        return Response(EmergencyBaySerializer(bays, many=True).data)
+
+    @action(detail=True, methods=["post"], url_path="set-status")
+    def set_status(self, request, pk=None):
+        """Turnover: AVAILABLE <-> CLEANING. Occupied status is controlled by registration/disposition."""
+        bay = self.get_object()
+        new_status = request.data.get("status")
+        if new_status not in (BayStatus.AVAILABLE, BayStatus.CLEANING):
+            raise ValidationError({"status": "Status must be AVAILABLE or CLEANING."})
+        if bay.status == BayStatus.OCCUPIED and self._has_active_patient(bay):
+            raise ValidationError({"detail": "This bay is occupied. It frees up when the patient is discharged or transferred."})
+        bay.status = new_status
+        bay.save(update_fields=["status"])
+        return Response(EmergencyBaySerializer(bay).data)
+
 
 
 class EmergencyVisitViewSet(BaseModelViewSet):
@@ -69,11 +170,24 @@ class EmergencyVisitViewSet(BaseModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        # EmergencyVisit has no branch field of its own — derived through
-        # visit.branch, same pattern as QueueEntry. Applied here so it
-        # covers list, active, retrieve, and every detail action (billing,
-        # add-charge, disposition, etc.) via get_object() — a user can't
-        # act on another branch's ED encounter even by guessing the ID.
+
+        # The detail serializer nests the medication orders, and each order now
+        # exposes unit_price / total_amount / is_locked. Load the medicine, the
+        # prescriber and the administrations up front so a visit with N orders
+        # costs a fixed number of queries instead of 2-3 per order. The list /
+        # and active endpoints use the light serializer, so they skip this.
+        if self.action not in ("list", "active"):
+            qs = qs.prefetch_related(
+                Prefetch(
+                    "medication_orders",
+                    queryset=EmergencyMedicationOrder.objects.select_related("medicine", "ordered_by")
+                    .prefetch_related("administrations"),
+                ),
+                "vitals", "notes", "procedures", "bay_charges", "diagnoses", "lab_orders",
+            )
+        # EmergencyVisit has no branch field of its own, so it is derived through
+        # visit.branch. Applied here so it covers list, active, retrieve, and every
+        # detail action via get_object().
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
         if accessible is not None:  # None = GROUP_ADMIN/superuser, sees every branch
@@ -94,9 +208,16 @@ class EmergencyVisitViewSet(BaseModelViewSet):
         if not patient:
             raise ValidationError({"patient": "Patient not found."})
 
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(request.user)
+
         bay = None
         if data.get("bay"):
-            bay = EmergencyBay.objects.filter(pk=data["bay"]).first()
+            # CHANGED: a branch-scoped user can only pick a bay at their own branch.
+            bay_qs = EmergencyBay.objects.filter(pk=data["bay"])
+            if accessible is not None:
+                bay_qs = bay_qs.filter(branch_id__in=accessible)
+            bay = bay_qs.first()
             if not bay:
                 raise ValidationError({"bay": "Bay not found."})
             if bay.status != BayStatus.AVAILABLE:
@@ -106,15 +227,9 @@ class EmergencyVisitViewSet(BaseModelViewSet):
             visit = ensure_emergency_visit(patient, registered_by=request.user)
 
             # An ED encounter belongs to the hospital actually treating the
-            # patient right now — never the patient's home_branch. This is
-            # set explicitly here regardless of what ensure_emergency_visit()
-            # does internally, so a walk-in from another branch's patient
-            # record still correctly bills/lists under THIS branch.
-            from branches.permissions import get_accessible_branch_ids
-            accessible = get_accessible_branch_ids(request.user)
+            # patient right now, never the patient's home_branch.
             if accessible is None:
-                # GROUP_ADMIN registering directly — respect an explicit
-                # branch if sent, never silently guess one.
+                # GROUP_ADMIN registering directly: respect an explicit branch if sent.
                 branch_id = request.data.get("branch") or request.user.branch_id
             else:
                 branch_id = request.user.branch_id
@@ -194,7 +309,6 @@ class EmergencyVisitViewSet(BaseModelViewSet):
             )
         return Response(InvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
-
     @action(detail=True, methods=["post"], url_path="order-lab")
     def order_lab(self, request, pk=None):
         ed_visit = self.get_object()
@@ -264,7 +378,9 @@ class EmergencyVisitViewSet(BaseModelViewSet):
 
         return Response(EmergencyProcedureSerializer(proc).data, status=status.HTTP_201_CREATED)
 
-
+    # -----------------------------------------------------------------
+    # Diagnoses (ICD-10, picked via the DiagnosisSearch component)
+    # -----------------------------------------------------------------
     @action(detail=True, methods=["post"], url_path="add-diagnosis")
     def add_diagnosis(self, request, pk=None):
         ed_visit = self.get_object()
@@ -345,8 +461,8 @@ class EmergencyVisitViewSet(BaseModelViewSet):
         """
         Closes the ED encounter and opens a real inpatient Admission, linked
         back via emergency_visit.admission. ED bay time is billed up to this
-        point; the ward stay bills separately from there via Inpatient's own
-        billing, matching how a real ED-to-ward handoff works.
+        point; the ward stay bills separately from there. Diagnoses already
+        recorded on the ED visit are copied onto the new admission.
         """
         ed_visit = self.get_object()
         if ed_visit.status != EmergencyStatus.IN_ED:
@@ -374,6 +490,15 @@ class EmergencyVisitViewSet(BaseModelViewSet):
             )
             bed.status = BedStatus.OCCUPIED
             bed.save(update_fields=["status"])
+
+            # Carry the ED diagnoses over to the admission.
+            for d in ed_visit.diagnoses.all():
+                AdmissionDiagnosis.objects.create(
+                    admission=admission, icd10=d.icd10, code=d.code, description=d.description,
+                    is_primary=d.is_primary, notes=d.notes, diagnosed_by=d.diagnosed_by,
+                )
+                if d.icd10:
+                    admission.icd10_codes.add(d.icd10)
 
             ed_visit.disposition_at = timezone.now()
             ed_visit.disposition_notes = data.get("disposition_notes", "")
@@ -428,6 +553,7 @@ class EmergencyVisitViewSet(BaseModelViewSet):
                 ed_visit.bay.save(update_fields=["status"])
 
         return Response(EmergencyVisitSerializer(ed_visit).data)
+
     
 
 LAB_PROCESSING_ROLES = (Role.LAB_TECHNOLOGIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
@@ -664,11 +790,28 @@ class EmergencyProcedureViewSet(BaseModelViewSet):
         proc.save(update_fields=["status", "performed_by", "completed_at"])
         return Response(EmergencyProcedureSerializer(proc).data)
 
+MED_ORDER_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
 
 class EmergencyMedicationOrderViewSet(BaseModelViewSet):
-    queryset = EmergencyMedicationOrder.objects.select_related("medicine").all()
+    MED_ORDER_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+    queryset = EmergencyMedicationOrder.objects.select_related("medicine").prefetch_related("administrations")
     serializer_class = EmergencyMedicationOrderSerializer
     filterset_fields = ["emergency_visit", "is_active"]
+
+    def _guard_editable(self, order):
+        if self.request.user.role not in self.MED_ORDER_EDIT_ROLES:
+            raise PermissionDenied("Only doctors can edit medication orders.")
+        if order.administrations.exists() or not order.is_active:
+            raise ValidationError({"detail": "This order has already been given and can no longer be edited."})
+
+    def perform_update(self, serializer):
+        self._guard_editable(serializer.instance)
+        serializer.validated_data.pop("emergency_visit", None)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._guard_editable(instance)
+        super().perform_destroy(instance)
 
     def perform_create(self, serializer):
         serializer.save(ordered_by=self.request.user)

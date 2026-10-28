@@ -4,6 +4,7 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from api.models import ConsultationProcedure
 from datetime import date
+from django.db.models import Sum
 from decimal import Decimal
 from api.models import (
     User, Department, Patient, Allergy, MedicalHistoryNote, Visit,
@@ -11,7 +12,7 @@ from api.models import (
     ConsultationDiagnosis, Prescription, LabTestCatalog, LabOrder, LabResult,
     RadiologyTestCatalog, RadiologyOrder, RadiologyResult, Supplier,
     Medicine, MedicineBatch, StockTransaction, PharmacyDispense, AuditLog,
-    OTCSale, OTCSaleItem, BulkPayment , BulkPaymentLine ,
+    OTCSale, OTCSaleItem, BulkPayment , BulkPaymentLine , BillAdjustmentApproval, PreviousConsultationRecord,
 )
 
 from branches.models  import Branch
@@ -203,7 +204,7 @@ class VisitSerializer(serializers.ModelSerializer):
             "doctor", "doctor_name", "consultation_type", "consultation_fee", "status",
             "visit_date", "registered_by", "branch", "branch_name",
             "payment_status", "outstanding_balance",
-            "is_follow_up", "follow_up_of",
+            "is_follow_up", "follow_up_of",  "is_carryover" ,
         ]
         # branch is set server-side from the registering user's branch —
         # never trust the payload for this (same reasoning as Patient/User).
@@ -211,7 +212,7 @@ class VisitSerializer(serializers.ModelSerializer):
         # doctor's recorded follow-up window, never from the client.
         read_only_fields = [
             "id", "visit_number", "consultation_fee", "status", "visit_date",
-            "registered_by", "branch", "is_follow_up", "follow_up_of",
+            "registered_by", "branch", "is_follow_up", "follow_up_of",  "is_carryover",
         ]
 
     def get_payment_status(self, obj):
@@ -364,23 +365,51 @@ class ConsultationDiagnosisSerializer(serializers.ModelSerializer):
 
 class PrescriptionSerializer(serializers.ModelSerializer):
     medicine_name = serializers.CharField(source="medicine.name", read_only=True)
+    medicine_generic_name = serializers.CharField(source="medicine.generic_name", read_only=True)
+    medicine_category = serializers.CharField(source="medicine.category", read_only=True)
+    unit_price = serializers.DecimalField(source="medicine.unit_price", max_digits=10, decimal_places=2, read_only=True)
+    total_amount = serializers.SerializerMethodField()
+    is_locked = serializers.SerializerMethodField()
     patient = serializers.UUIDField(source="consultation.visit.patient_id", read_only=True)
     patient_name = serializers.CharField(source="consultation.visit.patient.full_name", read_only=True)
+    patient_hospital_number = serializers.CharField(source="consultation.visit.patient.hospital_number", read_only=True)
+    branch = serializers.UUIDField(source="consultation.visit.branch_id", read_only=True)
     branch_name = serializers.SerializerMethodField()
+    branch_stock = serializers.SerializerMethodField()
 
     class Meta:
         model = Prescription
         fields = [
-            "id", "consultation", "medicine", "medicine_name", "dosage", "frequency",
-            "duration", "quantity", "instructions", "is_dispensed",
-            "patient", "patient_name", "branch_name",
+            "id", "consultation", "medicine", "medicine_name", "medicine_generic_name", "medicine_category",
+            "dosage", "frequency", "duration", "quantity", "instructions", "is_dispensed",
+            "is_unavailable", "unavailable_reason",
+            "unit_price", "total_amount", "is_locked",
+            "patient", "patient_name", "patient_hospital_number",
+            "branch", "branch_name", "branch_stock",
         ]
-        read_only_fields = ["id", "is_dispensed"]
+        read_only_fields = ["id", "is_dispensed", "is_unavailable", "unavailable_reason"]
+
+    def get_total_amount(self, obj):
+        return str((obj.medicine.unit_price or 0) * (obj.quantity or 0))
+
+    def get_is_locked(self, obj):
+        return bool(obj.is_dispensed or getattr(obj, "dispense", None) is not None)
 
     def get_branch_name(self, obj):
         visit = obj.consultation.visit
         return visit.branch.name if visit and visit.branch_id else None
 
+    def get_branch_stock(self, obj):
+        """Unexpired stock of this medicine at the branch that issued the prescription."""
+        qs = MedicineBatch.objects.filter(
+            medicine_id=obj.medicine_id, quantity_remaining__gt=0, expiry_date__gte=date.today()
+        )
+        branch_id = obj.consultation.visit.branch_id
+        if branch_id:
+            qs = qs.filter(branch_id=branch_id)
+        return qs.aggregate(t=Sum("quantity_remaining"))["t"] or 0
+
+    
 
 class PharmacyDispenseSerializer(serializers.ModelSerializer):
     medicine_name = serializers.CharField(source="prescription.medicine.name", read_only=True)
@@ -390,12 +419,17 @@ class PharmacyDispenseSerializer(serializers.ModelSerializer):
     invoice_balance = serializers.DecimalField(source="invoice.balance", max_digits=10, decimal_places=2, read_only=True)
     branch_name = serializers.SerializerMethodField()
 
+    patient_hospital_number = serializers.CharField(source="prescription.consultation.visit.patient.hospital_number", read_only=True)
+    medicine_category = serializers.CharField(source="prescription.medicine.category", read_only=True)
+    dosage = serializers.CharField(source="prescription.dosage", read_only=True)
+
     class Meta:
         model = PharmacyDispense
         fields = [
             "id", "prescription", "medicine_name", "patient", "patient_name", "quantity_dispensed",
             "payment_method", "status", "invoice", "invoice_status", "invoice_balance",
             "batch", "dispensed_by", "dispensed_at", "completed_by", "completed_at", "branch_name",
+            "patient_hospital_number", "medicine_category", "dosage",
         ]
         read_only_fields = ["id", "status", "invoice", "batch", "dispensed_by", "dispensed_at", "completed_by", "completed_at"]
 
@@ -642,6 +676,12 @@ class MedicineSerializer(serializers.ModelSerializer):
         read_only_fields = ["id"]
 
 
+    def validate_unit_price(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Selling price must be greater than 0.")
+        return value
+
+
 
 class QuickAddMedicineSerializer(serializers.Serializer):
     """Medicine + its first stock batch, created together by clinical staff."""
@@ -849,6 +889,7 @@ class CreateBulkPaymentSerializer(serializers.Serializer):
     adjustment_reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
     method = serializers.ChoiceField(choices=["CASH", "MPESA", "CARD", "INSURANCE"])
     reference_number = serializers.CharField(required=False, allow_blank=True, default="")
+    apply_approvals = serializers.BooleanField(required=False, default=False) 
 
     def validate(self, attrs):
         amount, discount, waiver = attrs["amount"], attrs["discount"], attrs["waiver"]
@@ -872,3 +913,90 @@ class QuickAddLabTestSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("Name is required.")
         return value
+
+
+
+class BillAdjustmentApprovalSerializer(serializers.ModelSerializer):
+    patient_name = serializers.CharField(source="patient.full_name", read_only=True)
+    hospital_number = serializers.CharField(source="patient.hospital_number", read_only=True)
+    approved_by_name = serializers.CharField(source="approved_by.get_full_name", read_only=True, default=None)
+    approved_by_role = serializers.CharField(source="approved_by.role", read_only=True, default=None)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
+    discount_remaining = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    waiver_remaining = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    is_usable = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = BillAdjustmentApproval
+        fields = [
+            "id", "reference", "patient", "patient_name", "hospital_number",
+            "branch", "branch_name", "approved_by", "approved_by_name", "approved_by_role",
+            "discount_amount", "waiver_amount", "discount_used", "waiver_used",
+            "discount_remaining", "waiver_remaining", "reason", "status", "is_usable",
+            "expires_at", "created_at",
+        ]
+        read_only_fields = fields
+
+
+class CreateBillAdjustmentSerializer(serializers.Serializer):
+    patient = serializers.UUIDField()
+    discount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0, default=0)
+    waiver = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0, default=0)
+    reason = serializers.CharField(max_length=255)
+
+    def validate_reason(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A reason is required.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["discount"] + attrs["waiver"] <= 0:
+            raise serializers.ValidationError("Enter a discount amount, a waiver amount, or both.")
+        return attrs
+
+
+
+class PreviousConsultationRecordSerializer(serializers.ModelSerializer):
+    balance = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
+    recorded_by_name = serializers.CharField(source="recorded_by.get_full_name", read_only=True, default=None)
+
+    class Meta:
+        model = PreviousConsultationRecord
+        fields = [
+            "id", "patient", "visit", "consultation_date", "department_name", "doctor_name",
+            "reference_number", "complaint", "diagnosis", "treatment_summary",
+            "total_billed", "total_paid", "balance", "follow_up_valid_until",
+            "recorded_by_name", "created_at",
+        ]
+        read_only_fields = fields
+
+
+class CarryoverInputSerializer(serializers.Serializer):
+    consultation_date = serializers.DateField()
+    department_name = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    doctor_name = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    reference_number = serializers.CharField(max_length=60)
+    complaint = serializers.CharField(required=False, allow_blank=True, default="")
+    diagnosis = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    treatment_summary = serializers.CharField(required=False, allow_blank=True, default="")
+    total_billed = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0"))
+    total_paid = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0"))
+    follow_up_valid_until = serializers.DateField()
+
+    def validate(self, attrs):
+        from django.utils import timezone
+        today = timezone.localdate()
+        if attrs["consultation_date"] > today:
+            raise serializers.ValidationError({"consultation_date": "Cannot be in the future."})
+        if attrs["follow_up_valid_until"] < today:
+            raise serializers.ValidationError({"follow_up_valid_until": "This follow-up window has already expired."})
+        if attrs["follow_up_valid_until"] < attrs["consultation_date"]:
+            raise serializers.ValidationError({"follow_up_valid_until": "Cannot be before the consultation date."})
+        if attrs["total_paid"] > attrs["total_billed"]:
+            raise serializers.ValidationError({"total_paid": "Paid cannot exceed billed."})
+        if not attrs.get("diagnosis", "").strip() and not attrs.get("complaint", "").strip():
+            raise serializers.ValidationError({"diagnosis": "Enter the complaint or the diagnosis."})
+        return attrs
+ 
+ 

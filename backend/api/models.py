@@ -256,6 +256,15 @@ class Visit(BaseModel):
         help_text="The original paid visit whose follow-up window made this visit free.",
     )
 
+    is_carryover = models.BooleanField(
+        default=False,
+        help_text="Registered from a consultation billed in the previous (pre-go-live) records; no consultation fee charged.",
+    )
+
+
+
+
+
     class Meta:
         db_table = "visits"
 
@@ -270,6 +279,37 @@ class Visit(BaseModel):
         return f"{self.visit_number} - {self.patient.full_name}"
 
 
+class PreviousConsultationRecord(BaseModel):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="previous_consultations")
+    branch = models.ForeignKey("branches.Branch", null=True, on_delete=models.PROTECT, related_name="previous_consultations")
+    visit = models.OneToOneField(Visit, null=True, blank=True, on_delete=models.SET_NULL, related_name="carryover_record")
+
+    consultation_date = models.DateField()
+    department_name = models.CharField(max_length=120, blank=True)
+    doctor_name = models.CharField(max_length=150, blank=True)
+    reference_number = models.CharField(max_length=60)
+    complaint = models.TextField(blank=True)
+    diagnosis = models.CharField(max_length=255, blank=True)
+    treatment_summary = models.TextField(blank=True)
+
+    total_billed = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    total_paid = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    follow_up_valid_until = models.DateField(null=True, blank=True)
+
+    recorded_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="previous_consultations_recorded")
+
+    class Meta:
+        db_table = "previous_consultation_records"
+        ordering = ["-consultation_date", "-created_at"]
+
+    @property
+    def balance(self):
+        return max(self.total_billed - self.total_paid, 0)
+
+    def __str__(self):
+        return f"{self.patient.full_name} - {self.consultation_date} ({self.reference_number})"
+    
+
 # ---------------------------------------------------------------------------
 # Billing
 # ---------------------------------------------------------------------------
@@ -282,6 +322,7 @@ class InvoiceSourceType(models.TextChoices):
     PROCEDURE = "PROCEDURE", "Procedure"
     MCH = "MCH", "Maternal & Child Health"
     EMERGENCY = "EMERGENCY", "Emergency"
+    PREVIOUS_RECORDS = "PREVIOUS_RECORDS", "Previous Records Balance"
 
 
 class InvoiceStatus(models.TextChoices):
@@ -551,6 +592,16 @@ class Prescription(BaseModel):
     quantity = models.PositiveIntegerField()
     instructions = models.CharField(max_length=255, blank=True)  # e.g. "After meals"
     is_dispensed = models.BooleanField(default=False)
+
+    is_unavailable = models.BooleanField(
+        default=False,
+        help_text="Pharmacy does not stock this medicine: never billed, patient buys it elsewhere. Stays on the consultation record.",
+    )
+    unavailable_reason = models.CharField(max_length=255, blank=True)
+    unavailable_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name="prescriptions_marked_unavailable"
+    )
+    unavailable_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "prescriptions"
@@ -901,6 +952,11 @@ class BulkPayment(BaseModel):
     waiver_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     adjustment_reason = models.CharField(max_length=255, blank=True)
     balance_remaining = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    approval = models.ForeignKey(
+        "BillAdjustmentApproval", null=True, blank=True, on_delete=models.SET_NULL, related_name="bulk_payments",
+        help_text="The doctor/admin approval this payment's discount/waiver was taken from, if any.",
+    )
  
     class Meta:
         db_table = "bulk_payments"
@@ -950,4 +1006,72 @@ class ModuleSetting(models.Model):
     class Meta:
         db_table = "module_settings"
         unique_together = ("branch", "module_key")
- 
+
+
+class BillAdjustmentStatus(models.TextChoices):
+    ACTIVE = "ACTIVE", "Active"
+    USED = "USED", "Fully Used"
+    CANCELLED = "CANCELLED", "Cancelled"
+
+
+class BillAdjustmentApproval(BaseModel):
+    """
+    A discount / waiver APPROVED in advance (by a doctor, accountant or admin)
+    for a patient. The cashier does not decide it: the Bulk Payment screen picks
+    the approval up and the amounts are consumed when the payment is processed.
+    Patient-level (not tied to specific invoices), capped at what the patient
+    actually owes at that branch when it is approved. Expires automatically.
+    """
+    reference = models.CharField(max_length=30, unique=True, editable=False)
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="bill_adjustments")
+    branch = models.ForeignKey(
+        "branches.Branch", null=True, on_delete=models.PROTECT, related_name="bill_adjustments",
+    )
+    approved_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="bill_adjustments_approved")
+
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0, validators=[MinValueValidator(0)])
+    waiver_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0, validators=[MinValueValidator(0)])
+    discount_used = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    waiver_used = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    reason = models.CharField(max_length=255)
+    status = models.CharField(max_length=20, choices=BillAdjustmentStatus.choices, default=BillAdjustmentStatus.ACTIVE)
+    expires_at = models.DateTimeField()
+
+    cancelled_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="bill_adjustments_cancelled")
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "bill_adjustment_approvals"
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if not self.reference:
+            from django.utils import timezone
+            self.reference = f"ADJ-{timezone.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        if not self.expires_at:
+            from datetime import timedelta
+            from django.conf import settings
+            from django.utils import timezone
+            self.expires_at = timezone.now() + timedelta(days=getattr(settings, "BILL_ADJUSTMENT_VALID_DAYS", 7))
+        super().save(*args, **kwargs)
+
+    @property
+    def discount_remaining(self):
+        return self.discount_amount - self.discount_used
+
+    @property
+    def waiver_remaining(self):
+        return self.waiver_amount - self.waiver_used
+
+    @property
+    def is_usable(self):
+        from django.utils import timezone
+        return (
+            self.status == BillAdjustmentStatus.ACTIVE
+            and self.expires_at >= timezone.now()
+            and (self.discount_remaining > 0 or self.waiver_remaining > 0)
+        )
+
+    def __str__(self):
+        return f"{self.reference} - {self.patient.full_name}"

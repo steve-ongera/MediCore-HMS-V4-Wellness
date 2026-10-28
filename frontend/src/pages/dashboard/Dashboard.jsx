@@ -25,14 +25,22 @@ const RADIAN = Math.PI / 180;
 const DEPARTMENT_COLORS = ["#4f46e5", "#16a34a", "#0891b2", "#d97706", "#dc2626", "#64748b", "#7c3aed", "#db2777"];
 const SERVICE_COLORS = ["#4f46e5", "#0891b2", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#64748b", "#db2777"];
 
-const VARIANT_STYLES = {
-  primary: { bg: "var(--primary-50)", color: "var(--primary-600)" },
-  success: { bg: "var(--success-soft)", color: "var(--success-strong)" },
-  warning: { bg: "var(--warning-soft)", color: "var(--warning-strong)" },
-  danger: { bg: "var(--danger-soft)", color: "var(--danger-strong)" },
-  info: { bg: "var(--info-soft)", color: "var(--info-strong)" },
-  secondary: { bg: "var(--gray-100, #f1f5f9)", color: "var(--gray-600, #475569)" },
-};
+// Metric card styling: clean white KPI cards.
+const METRIC_CARD_CSS = `
+  .dm-card{background:var(--bg-card,#fff);border:1px solid #e6ebf1;border-radius:12px;padding:20px;box-shadow:0 1px 2px rgba(15,23,42,.04);display:flex;flex-direction:column;gap:14px;transition:border-color .15s,box-shadow .15s}
+  .dm-card:hover{border-color:#d3dbe5;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+  .dm-card__top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .dm-card__label{font-size:.82rem;font-weight:500;color:#64748b;line-height:1.3}
+  .dm-card__icon{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-size:1.05rem;flex:none}
+  .dm-card__num{font-size:1.85rem;font-weight:700;line-height:1;letter-spacing:-.02em;color:#0f172a;font-variant-numeric:tabular-nums}
+  .dm-card__sub{font-size:.78rem;color:#64748b;line-height:1.4;padding-top:12px;border-top:1px solid #eef2f6}
+  .dm-card--primary .dm-card__icon{background:#eaf1ff;color:#2f5fd0}
+  .dm-card--success .dm-card__icon{background:#e7f6ee;color:#157a4b}
+  .dm-card--warning .dm-card__icon{background:#fdf1dd;color:#b26a00}
+  .dm-card--danger .dm-card__icon{background:#fdecec;color:#b42318}
+  .dm-card--info .dm-card__icon{background:#e6f5f8;color:#0e7490}
+  .dm-card--secondary .dm-card__icon{background:#eef1f5;color:#52607a}
+`;
 
 const QUICK_ACTIONS = [
   {
@@ -70,22 +78,14 @@ const QUICK_ACTIONS = [
 ];
 
 function MetricCard({ icon, variant = "primary", label, value, sub }) {
-  const { bg, color } = VARIANT_STYLES[variant] || VARIANT_STYLES.primary;
   return (
-    <div className="card">
-      <div className="card-body">
-        <div className="flex items-center gap-3 mb-2">
-          <div
-            className="rounded-full flex items-center justify-center"
-            style={{ width: 40, height: 40, background: bg, flexShrink: 0 }}
-          >
-            <i className={`bi ${icon}`} style={{ fontSize: "1.05rem", color }}></i>
-          </div>
-          <span className="text-tertiary text-xs">{label}</span>
-        </div>
-        <div className="text-2xl font-semibold">{value}</div>
-        {sub && <div className="text-tertiary text-xs mt-1">{sub}</div>}
+    <div className={`dm-card dm-card--${variant}`}>
+      <div className="dm-card__top">
+        <span className="dm-card__label">{label}</span>
+        <span className="dm-card__icon"><i className={`bi ${icon}`} /></span>
       </div>
+      <div className="dm-card__num">{value}</div>
+      {sub && <div className="dm-card__sub">{sub}</div>}
     </div>
   );
 }
@@ -203,6 +203,8 @@ export default function Dashboard() {
 
   return (
     <>
+      <style>{METRIC_CARD_CSS}</style>
+
       <div className="page-header flex items-center justify-between flex-wrap gap-4">
         <div>
           <div className="page-eyebrow">Overview</div>
@@ -234,7 +236,7 @@ export default function Dashboard() {
         )}
       </div>
 
-      {/* ==================== KEY METRICS (10 cards) ==================== */}
+      {/* ==================== KEY METRICS (7 cards) ==================== */}
       <div className="stat-grid mb-6">
         <MetricCard
           icon="bi-cash-stack"
@@ -251,32 +253,11 @@ export default function Dashboard() {
           sub={`${cards?.todays_patients || 0} today • ${cards?.male_patients || 0}M / ${cards?.female_patients || 0}F`}
         />
         <MetricCard
-          icon="bi-hourglass-split"
-          variant="warning"
-          label="Queue & Consultations"
-          value={cards?.waiting_patients || 0}
-          sub={`waiting • ${cards?.todays_consultations || 0} consultations today`}
-        />
-        <MetricCard
-          icon="bi-droplet-half"
-          variant="danger"
-          label="Pending Diagnostics"
-          value={cards?.pending_lab || 0}
-          sub={`lab • ${cards?.pending_radiology || 0} radiology`}
-        />
-        <MetricCard
           icon="bi-exclamation-triangle"
           variant={cards?.medicine_stock_alerts > 0 ? "warning" : "secondary"}
           label="Low Stock Alerts"
           value={cards?.medicine_stock_alerts || 0}
           sub="medicines below reorder level"
-        />
-        <MetricCard
-          icon="bi-person-badge"
-          variant="info"
-          label="Medical Staff"
-          value={cards?.total_doctors || 0}
-          sub={`doctors • ${cards?.total_nurses || 0} nurses`}
         />
         <MetricCard
           icon="bi-hospital"

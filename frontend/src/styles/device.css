@@ -1,0 +1,437 @@
+/* ==========================================================================
+   HMIS — DEVICE-AWARE STYLES
+   device.css
+   Driven by the classes / variables that src/utils/device.js puts on <html>:
+
+     device-mobile | device-tablet | device-desktop
+     is-tiny-phone (<=360) | is-small-phone (<=400) | is-wide (>=1600)
+     is-touch | is-ios | is-android | is-standalone
+     is-landscape | is-portrait
+     is-keyboard-open | is-lite | is-reduced-motion
+     --app-vh (1% of real height)   --vv-h (visual viewport height)
+
+   Import order:  main.css  ->  mobile.css  ->  device.css
+   ========================================================================== */
+
+/* ---- Show / hide helpers (use in JSX: className="hide-on-mobile") ---- */
+html.device-mobile .hide-on-mobile,
+html.device-tablet .hide-on-tablet,
+html.device-desktop .hide-on-desktop,
+html.is-touch .hide-on-touch,
+html.is-tiny-phone .hide-on-tiny {
+  display: none !important;
+}
+
+html:not(.device-mobile) .show-on-mobile,
+html:not(.device-tablet) .show-on-tablet,
+html:not(.device-desktop) .show-on-desktop,
+html:not(.is-touch) .show-on-touch {
+  display: none !important;
+}
+
+/* ==========================================================================
+   1. TOUCH DEVICES
+   ========================================================================== */
+
+html.is-touch {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Stop accidental text selection / long-press callouts on controls */
+html.is-touch .btn,
+html.is-touch .btn-icon-only,
+html.is-touch .tabs__item,
+html.is-touch .sidebar__link,
+html.is-touch .sidebar__group-header,
+html.is-touch .pagination__btn,
+html.is-touch .navbar__icon-btn,
+html.is-touch .navbar__toggle,
+html.is-touch .dropdown-item {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Hover rows stay highlighted after a tap on touch screens */
+html.is-touch .data-table tbody tr:hover,
+html.is-touch .dropdown-item:hover,
+html.is-touch .sidebar__link:hover,
+html.is-touch .navbar__icon-btn:hover,
+html.is-touch .navbar__toggle:hover,
+html.is-touch .btn-ghost:hover,
+html.is-touch .btn-icon-only:hover {
+  background: transparent;
+}
+
+html.is-touch .btn-primary:hover { background: var(--primary-600); border-color: var(--primary-600); }
+html.is-touch .btn-secondary:hover { background: var(--surface); border-color: var(--border-strong); }
+html.is-touch .btn-danger:hover { background: var(--danger); border-color: var(--danger); }
+html.is-touch .btn-success:hover { background: var(--success); }
+
+html.is-touch .sidebar__link.is-active:hover {
+  background: var(--primary-600);
+}
+
+html.is-touch .sidebar__link:hover .sidebar__link-icon {
+  transform: none;
+}
+
+/* Instant, visible press feedback instead of hover (feels fast on touch) */
+html.is-touch .btn:active,
+html.is-touch .btn-icon-only:active,
+html.is-touch .navbar__icon-btn:active,
+html.is-touch .navbar__toggle:active,
+html.is-touch .pagination__btn:active {
+  transform: scale(0.97);
+  transition-duration: 40ms;
+}
+
+html.is-touch .btn-primary:active { background: var(--primary-800); }
+html.is-touch .btn-secondary:active,
+html.is-touch .btn-ghost:active,
+html.is-touch .btn-icon-only:active,
+html.is-touch .navbar__icon-btn:active,
+html.is-touch .navbar__toggle:active { background: var(--gray-100); }
+html.is-touch .dropdown-item:active,
+html.is-touch .data-table tbody tr.is-clickable:active,
+html.is-touch .conversation-item:active,
+html.is-touch .notification-bell__item:active { background: var(--primary-50); }
+html.is-touch .sidebar__link:not(.is-active):active { background: var(--primary-100); color: var(--primary-800); }
+html.is-touch .card-interactive:active { transform: scale(0.99); box-shadow: var(--shadow-sm); }
+
+/* Thin scrollbars are pointless on touch and waste space */
+html.is-touch *::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+html.is-touch * {
+  scrollbar-width: none;
+}
+
+/* Smooth momentum scrolling for inner scroll areas.
+   `contain` keeps a fling inside a modal / drawer from dragging the page. */
+html.is-touch .table-scroll,
+html.is-touch .sidebar__scroll,
+html.is-touch .modal-body,
+html.is-touch .queue-column__list,
+html.is-touch .chat-messages,
+html.is-touch .notification-bell__dropdown,
+html.is-touch .dropdown-menu,
+html.is-touch .tabs,
+html.is-touch .btn-group {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+html.is-touch .table-scroll,
+html.is-touch .tabs {
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+}
+
+/* Let the browser handle vertical pan natively on scrollers — no 300ms lag */
+html.is-touch .table-scroll { touch-action: pan-x pan-y; }
+html.is-touch .tabs { touch-action: pan-x; }
+html.is-touch .sidebar__scroll,
+html.is-touch .modal-body,
+html.is-touch .chat-messages { touch-action: pan-y; }
+
+/* GPU-promote only the things that actually animate on touch */
+html.is-touch .sidebar,
+html.is-touch .sidebar-backdrop,
+html.is-touch .modal {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* ==========================================================================
+   2. iOS
+   ========================================================================== */
+
+/* Safari zooms into any input under 16px, at every width */
+html.is-ios .input,
+html.is-ios .select,
+html.is-ios .textarea,
+html.is-ios .search-bar__input,
+html.is-ios .navbar__branch-select {
+  font-size: 16px;
+  -webkit-appearance: none;
+  border-radius: var(--radius-md);
+}
+
+html.is-ios .btn,
+html.is-ios .input,
+html.is-ios .select,
+html.is-ios .textarea {
+  -webkit-appearance: none;
+}
+
+html.is-ios body,
+html.is-ios .app-shell {
+  min-height: -webkit-fill-available;
+}
+
+/* iOS rubber-banding showing grey behind the page */
+html.is-ios,
+html.is-ios body {
+  background-color: var(--surface-sunken);
+}
+
+/* ==========================================================================
+   3. REAL VIEWPORT HEIGHT (URL bar aware)
+   ========================================================================== */
+
+html.device-mobile .app-shell,
+html.device-tablet .app-shell {
+  min-height: calc(var(--app-vh, 1vh) * 100);
+}
+
+html.device-mobile .sidebar,
+html.device-tablet .sidebar {
+  height: calc(var(--app-vh, 1vh) * 100);
+  bottom: auto;
+}
+
+html.device-mobile .loading-screen {
+  min-height: calc(var(--app-vh, 1vh) * 40);
+}
+
+/* ==========================================================================
+   4. ON-SCREEN KEYBOARD OPEN
+   ========================================================================== */
+
+/* Modals must fit in what is left above the keyboard */
+html.is-keyboard-open .modal,
+html.is-keyboard-open .modal-sm,
+html.is-keyboard-open .modal-lg,
+html.is-keyboard-open .modal-xl {
+  max-height: calc(var(--vv-h, 100dvh) - var(--space-3));
+}
+
+html.is-keyboard-open .modal-overlay {
+  align-items: flex-start;
+  padding-top: var(--space-2);
+}
+
+/* Keep the fixed footer from covering the field being typed in */
+html.is-keyboard-open .modal-footer {
+  padding-bottom: var(--space-3);
+}
+
+html.is-keyboard-open .app-content {
+  padding-bottom: var(--space-4);
+}
+
+html.is-keyboard-open .toast-stack,
+html.is-keyboard-open .fullscreen-resume-banner {
+  display: none;
+}
+
+/* ==========================================================================
+   5. INSTALLED TO HOME SCREEN (PWA / standalone)
+   ========================================================================== */
+
+html.is-standalone .navbar {
+  padding-top: var(--safe-top);
+  height: calc(var(--navbar-height) + var(--safe-top));
+}
+
+html.is-standalone .sidebar__brand {
+  padding-top: var(--safe-top);
+  height: calc(var(--navbar-height) + var(--safe-top));
+}
+
+html.is-standalone body {
+  overscroll-behavior-y: none;
+}
+
+html.is-standalone .fullscreen-resume-banner,
+html.is-standalone .hide-on-standalone {
+  display: none !important;
+}
+
+/* ==========================================================================
+   6. PHONE
+   ========================================================================== */
+
+html.device-mobile .sidebar-locked,
+html.device-tablet .sidebar-locked {
+  overflow: hidden;
+}
+
+html.device-mobile .app-content {
+  padding-bottom: calc(var(--space-12) + var(--safe-bottom));
+}
+
+/* Fullscreen API does not exist on iPhone and is pointless on phones */
+html.device-mobile .navbar__fullscreen,
+html.is-ios.is-touch .navbar__fullscreen {
+  display: none;
+}
+
+/* ---- Small phones (<= 400px): Galaxy S-mini, iPhone SE, Nokia ---- */
+html.is-small-phone .navbar__right > .dropdown + *,
+html.is-small-phone .navbar__chat {
+  /* nothing hidden by default — here as a hook for page-level tweaks */
+}
+
+/* ---- Tiny phones (<= 360px): drop non-essentials, keep core actions ---- */
+html.is-tiny-phone .navbar__branch-switcher,
+html.is-tiny-phone .navbar__branch-badge {
+  max-width: 96px;
+}
+
+html.is-tiny-phone .navbar__divider,
+html.is-tiny-phone .navbar__user > .bi-chevron-down {
+  display: none;
+}
+
+html.is-tiny-phone .app-content {
+  padding-left: max(var(--space-2), var(--safe-left));
+  padding-right: max(var(--space-2), var(--safe-right));
+}
+
+html.is-tiny-phone .stat-grid,
+html.is-tiny-phone .info-grid,
+html.is-tiny-phone .vitals-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ---- Phone in landscape: reclaim vertical space ---- */
+html.device-mobile.is-landscape .navbar {
+  height: 48px;
+}
+
+html.device-mobile.is-landscape .page-header {
+  margin-bottom: var(--space-3);
+}
+
+html.device-mobile.is-landscape .stat-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+html.device-mobile.is-landscape .app-content {
+  padding-left: max(var(--space-4), var(--safe-left));
+  padding-right: max(var(--space-4), var(--safe-right));
+}
+
+html.device-mobile.is-landscape .sidebar__brand {
+  height: 48px;
+}
+
+/* ==========================================================================
+   7. TABLET
+   ========================================================================== */
+
+html.device-tablet .app-content {
+  padding: var(--space-5) var(--space-5) var(--space-12);
+}
+
+html.device-tablet .stat-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html.device-tablet.is-landscape .stat-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+html.device-tablet .modal {
+  max-width: min(640px, 92vw);
+}
+
+/* ==========================================================================
+   8. DESKTOP
+   ========================================================================== */
+
+/* Hover affordances only where a real mouse exists */
+html.device-desktop:not(.is-touch) .card-interactive:hover {
+  transform: translateY(-1px);
+}
+
+/* Big monitors: let content breathe instead of floating in the middle */
+html.is-wide .app-content {
+  padding-left: var(--space-10);
+  padding-right: var(--space-10);
+}
+
+/* ==========================================================================
+   9. LITE MODE — low-memory phones, 2G, Data Saver
+   Turns off decorative animation + heavy effects so the UI stays smooth.
+   ========================================================================== */
+
+html.is-lite *,
+html.is-lite *::before,
+html.is-lite *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* …but keep the spinner alive so users still see that something is loading */
+html.is-lite .spinner,
+html.is-lite .spin,
+html.is-lite .btn.is-loading::after {
+  animation-duration: 0.9s !important;
+  animation-iteration-count: infinite !important;
+}
+
+html.is-lite .skeleton {
+  animation: none !important;
+  background: var(--gray-100);
+}
+
+html.is-lite .card,
+html.is-lite .stat-card,
+html.is-lite .table-wrap,
+html.is-lite .chart-card {
+  box-shadow: none;
+}
+
+html.is-lite .modal-overlay,
+html.is-lite .sidebar-backdrop,
+html.is-lite .loading-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ==========================================================================
+   10. SIDEBAR CLOSE (X) BUTTON — only exists on phone & tablet
+   ========================================================================== */
+
+.sidebar__close {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .sidebar__close {
+    display: grid;
+    place-items: center;
+    margin-left: auto;
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+    font-size: 18px;
+    transition: background var(--duration-fast) var(--ease-standard),
+                color var(--duration-fast) var(--ease-standard);
+  }
+
+  .sidebar__close:hover,
+  .sidebar__close:active {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+  }
+
+  .sidebar__brand {
+    padding-right: var(--space-3);
+  }
+
+  /* Lock page scroll behind the open drawer (no JS needed) */
+  body:has(.app-shell.is-sidebar-open) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+}

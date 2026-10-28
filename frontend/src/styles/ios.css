@@ -1,0 +1,890 @@
+/* ==========================================================================
+   HMIS — iOS / iPHONE LOOK
+   A theme layer that restyles the whole app the way iOS does:
+   system font, iOS system colours, grouped-list backgrounds, frosted-glass
+   (blurred) navbar / sidebar / menus, tinted buttons, round iOS switches,
+   segmented controls, bottom-sheet modals with a grab handle, press feedback.
+
+   HOW IT IS SWITCHED ON
+   Everything is scoped to  html.ios-theme  (main.jsx adds that class).
+   To go back to the old look, remove that one class — nothing else changes.
+
+   Import LAST:  main.css -> mobile.css -> device.css -> ios.css
+
+   CHANGE THE ACCENT COLOUR in one place:  --ios-tint
+   (iOS blue by default. Brand teal would be #0f8b7d.)
+   ========================================================================== */
+
+html.ios-theme {
+  /* ---- The one accent colour ---- */
+  --ios-tint: #007aff;
+  --ios-tint-pressed: #0062cc;
+  --ios-tint-soft: rgba(0, 122, 255, 0.12);
+
+  /* ---- iOS system colours ---- */
+  --ios-green: #34c759;
+  --ios-orange: #ff9500;
+  --ios-red: #ff3b30;
+  --ios-bg-grouped: #f2f2f7;           /* systemGroupedBackground */
+  --ios-fill: rgba(118, 118, 128, 0.12); /* tertiarySystemFill */
+  --ios-fill-strong: rgba(118, 118, 128, 0.2);
+  --ios-separator: rgba(60, 60, 67, 0.18);
+  --ios-glass: rgba(249, 249, 249, 0.78);
+  --ios-glass-strong: rgba(255, 255, 255, 0.86);
+  --ios-blur: saturate(180%) blur(20px);
+
+  /* ---- Typography: San Francisco on Apple devices ---- */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Helvetica Neue", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* ---- Remap the app's primary scale to the iOS tint ---- */
+  --primary-50: #eaf3ff;
+  --primary-100: #d3e6ff;
+  --primary-200: #a5ceff;
+  --primary-300: #6fb0ff;
+  --primary-400: #3d95ff;
+  --primary-500: #1a84ff;
+  --primary-600: var(--ios-tint);
+  --primary-700: var(--ios-tint-pressed);
+  --primary-800: #004a99;
+  --primary-900: #003366;
+  --primary: var(--ios-tint);
+  --primary-hover: var(--ios-tint-pressed);
+  --primary-soft: var(--ios-tint-soft);
+  --text-link: var(--ios-tint);
+  --border-focus: var(--ios-tint);
+  --shadow-focus-ring: 0 0 0 4px rgba(0, 122, 255, 0.22);
+
+  /* ---- Semantic colours ---- */
+  --success: var(--ios-green);
+  --success-soft: rgba(52, 199, 89, 0.15);
+  --success-strong: #248a3d;
+  --warning: var(--ios-orange);
+  --warning-soft: rgba(255, 149, 0, 0.16);
+  --warning-strong: #b25e00;
+  --danger: var(--ios-red);
+  --danger-soft: rgba(255, 59, 48, 0.12);
+  --danger-strong: #d70015;
+  --info: var(--ios-tint);
+  --info-soft: var(--ios-tint-soft);
+  --info-strong: #0062cc;
+
+  /* ---- Surfaces & text ---- */
+  --surface: #ffffff;
+  --surface-sunken: var(--ios-bg-grouped);
+  --surface-hover: rgba(60, 60, 67, 0.06);
+  --surface-selected: var(--ios-tint-soft);
+  --surface-overlay: rgba(0, 0, 0, 0.4);
+  --text-primary: #000000;
+  --text-secondary: rgba(60, 60, 67, 0.62);
+  --text-tertiary: rgba(60, 60, 67, 0.5);
+  --text-disabled: rgba(60, 60, 67, 0.3);
+  --border-default: rgba(60, 60, 67, 0.2);
+  --border-strong: rgba(60, 60, 67, 0.3);
+  --border-subtle: var(--ios-separator);
+
+  /* ---- Shape: iOS uses big, soft corners ---- */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+
+  /* ---- Elevation: very soft ---- */
+  --shadow-xs: 0 0.5px 1px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.14);
+  --shadow-xl: 0 18px 50px rgba(0, 0, 0, 0.22);
+
+  /* ---- iOS motion curve ---- */
+  --ease-standard: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-fast: 150ms;
+  --duration-base: 260ms;
+  --duration-slow: 380ms;
+}
+
+/* ==========================================================================
+   BASE
+   ========================================================================== */
+
+html.ios-theme body {
+  background: var(--ios-bg-grouped);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html.ios-theme ::selection {
+  background: rgba(0, 122, 255, 0.25);
+  color: inherit;
+}
+
+html.ios-theme input,
+html.ios-theme textarea {
+  caret-color: var(--ios-tint);
+}
+
+html.ios-theme a:hover {
+  text-decoration: none;
+  opacity: 0.8;
+}
+
+/* Large title, like iOS navigation bars */
+html.ios-theme .page-title {
+  font-size: clamp(1.625rem, 4.5vw + 0.6rem, 2.125rem);
+  font-weight: 700;
+  letter-spacing: 0.37px;
+  line-height: 1.12;
+}
+
+html.ios-theme .page-eyebrow {
+  color: var(--ios-tint);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+html.ios-theme .page-subtitle {
+  color: var(--text-secondary);
+}
+
+/* Section titles look like iOS grouped-list headers */
+html.ios-theme .page-section__header h5,
+html.ios-theme .page-section__header h6,
+html.ios-theme .h6,
+html.ios-theme h6 {
+  text-transform: uppercase;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  letter-spacing: -0.08px;
+  color: var(--text-secondary);
+  padding-left: var(--space-1);
+}
+
+/* ==========================================================================
+   FROSTED GLASS BARS
+   ========================================================================== */
+
+html.ios-theme .navbar {
+  background: var(--ios-glass);
+  -webkit-backdrop-filter: var(--ios-blur);
+          backdrop-filter: var(--ios-blur);
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .navbar__toggle,
+html.ios-theme .navbar__icon-btn {
+  color: var(--ios-tint);
+  border-radius: var(--radius-md);
+}
+
+html.ios-theme .navbar__toggle:hover,
+html.ios-theme .navbar__icon-btn:hover {
+  background: var(--ios-tint-soft);
+  color: var(--ios-tint);
+}
+
+html.ios-theme .navbar__icon-btn .dot {
+  background: var(--ios-red);
+  border-color: var(--ios-glass-strong);
+}
+
+html.ios-theme .navbar__search .search-bar__input {
+  background: var(--ios-fill);
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+html.ios-theme .navbar__branch-switcher {
+  background: var(--ios-fill);
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+html.ios-theme .sidebar {
+  background: var(--ios-glass-strong);
+  -webkit-backdrop-filter: var(--ios-blur);
+          backdrop-filter: var(--ios-blur);
+  border-right: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .sidebar__brand,
+html.ios-theme .sidebar__footer {
+  border-color: var(--ios-separator);
+  border-width: 0.5px;
+}
+
+html.ios-theme .sidebar__brand-logo {
+  background: var(--ios-tint);
+  border-radius: 9px;
+}
+
+/* Sidebar links: iOS "selected row" = soft tinted pill, not a solid bar */
+html.ios-theme .sidebar__link {
+  border-radius: var(--radius-md);
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+html.ios-theme .sidebar__link:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+html.ios-theme .sidebar__link.is-active {
+  background: var(--ios-tint-soft);
+  color: var(--ios-tint);
+  font-weight: 600;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  transform: none;
+}
+
+html.ios-theme .sidebar__link.is-active::before {
+  display: none;
+}
+
+html.ios-theme .sidebar__link-icon {
+  color: var(--ios-tint);
+}
+
+html.ios-theme .sidebar__link.is-active .sidebar__link-icon,
+html.ios-theme .sidebar__link:hover .sidebar__link-icon {
+  color: var(--ios-tint);
+}
+
+html.ios-theme .sidebar__link-badge,
+html.ios-theme .sidebar__link.is-active .sidebar__link-badge {
+  background: var(--ios-tint);
+  color: #fff;
+}
+
+html.ios-theme .sidebar__group-label,
+html.ios-theme .sidebar__group-header {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+html.ios-theme .sidebar__group-header.is-open {
+  background: transparent;
+  color: var(--ios-tint);
+}
+
+html.ios-theme .sidebar__group-header.is-open .sidebar__group-chevron {
+  color: var(--ios-tint);
+}
+
+html.ios-theme .sidebar__close {
+  background: var(--ios-fill);
+  color: var(--text-secondary);
+  border-radius: var(--radius-full);
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
+}
+
+/* ==========================================================================
+   CARDS / GROUPED LISTS
+   ========================================================================== */
+
+html.ios-theme .card,
+html.ios-theme .stat-card,
+html.ios-theme .chart-card,
+html.ios-theme .table-wrap,
+html.ios-theme .patient-header,
+html.ios-theme .announcement-card,
+html.ios-theme .video-card,
+html.ios-theme .image-card {
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+}
+
+html.ios-theme .card-header {
+  border-bottom: none;
+}
+
+html.ios-theme .card-footer,
+html.ios-theme .table-footer,
+html.ios-theme .table-toolbar,
+html.ios-theme .modal-header,
+html.ios-theme .modal-footer,
+html.ios-theme .form-actions {
+  border-color: var(--ios-separator);
+  border-width: 0.5px;
+}
+
+html.ios-theme .card-interactive:hover {
+  box-shadow: var(--shadow-md);
+}
+
+html.ios-theme .stat-card__icon {
+  border-radius: 10px;
+}
+
+html.ios-theme .stat-card__label {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-xs);
+}
+
+html.ios-theme .stat-card__value {
+  font-family: var(--font-ui);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* ==========================================================================
+   BUTTONS — filled / tinted / plain, with iOS press feedback
+   ========================================================================== */
+
+html.ios-theme .btn {
+  border-radius: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition: opacity var(--duration-fast) var(--ease-standard),
+              transform var(--duration-fast) var(--ease-standard),
+              background var(--duration-fast) var(--ease-standard);
+}
+
+html.ios-theme .btn-sm {
+  border-radius: 9px;
+}
+
+html.ios-theme .btn:active:not(:disabled) {
+  opacity: 0.6;
+  transform: scale(0.97);
+}
+
+html.ios-theme .btn:disabled,
+html.ios-theme .btn.is-disabled {
+  opacity: 0.35;
+}
+
+/* Filled */
+html.ios-theme .btn-primary {
+  background: var(--ios-tint);
+  border-color: var(--ios-tint);
+  color: #fff;
+}
+
+html.ios-theme .btn-primary:hover {
+  background: var(--ios-tint);
+  border-color: var(--ios-tint);
+  opacity: 0.9;
+}
+
+html.ios-theme .btn-success {
+  background: var(--ios-green);
+  border-color: var(--ios-green);
+}
+
+html.ios-theme .btn-success:hover {
+  background: var(--ios-green);
+  opacity: 0.9;
+}
+
+html.ios-theme .btn-warning {
+  background: var(--ios-orange);
+  border-color: var(--ios-orange);
+}
+
+html.ios-theme .btn-warning:hover {
+  background: var(--ios-orange);
+  border-color: var(--ios-orange);
+  opacity: 0.9;
+}
+
+html.ios-theme .btn-danger {
+  background: var(--ios-red);
+  border-color: var(--ios-red);
+}
+
+html.ios-theme .btn-danger:hover {
+  background: var(--ios-red);
+  border-color: var(--ios-red);
+  opacity: 0.9;
+}
+
+/* Tinted (iOS "gray / tinted" buttons) */
+html.ios-theme .btn-secondary {
+  background: var(--ios-tint-soft);
+  border-color: transparent;
+  color: var(--ios-tint);
+}
+
+html.ios-theme .btn-secondary:hover {
+  background: rgba(0, 122, 255, 0.18);
+  border-color: transparent;
+}
+
+html.ios-theme .btn-outline {
+  background: transparent;
+  border: 1px solid var(--ios-tint);
+  color: var(--ios-tint);
+}
+
+html.ios-theme .btn-outline:hover {
+  background: var(--ios-tint-soft);
+  border-color: var(--ios-tint);
+}
+
+html.ios-theme .btn-danger-outline {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--ios-red);
+}
+
+/* Plain text button */
+html.ios-theme .btn-ghost,
+html.ios-theme .link-btn {
+  color: var(--ios-tint);
+}
+
+html.ios-theme .btn-ghost:hover {
+  background: var(--ios-tint-soft);
+  color: var(--ios-tint);
+}
+
+html.ios-theme .btn-icon-only {
+  color: var(--ios-tint);
+  border-radius: var(--radius-full);
+}
+
+html.ios-theme .btn-group {
+  border: none;
+  background: var(--ios-fill);
+  border-radius: 9px;
+  padding: 2px;
+}
+
+html.ios-theme .btn-group .btn {
+  border-right: none;
+  border-radius: 7px;
+}
+
+/* ==========================================================================
+   FORMS — filled fields, no hard borders
+   ========================================================================== */
+
+html.ios-theme .input,
+html.ios-theme .select,
+html.ios-theme .textarea,
+html.ios-theme .search-bar__input {
+  background-color: var(--ios-fill);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text-primary);
+}
+
+html.ios-theme .input:hover,
+html.ios-theme .select:hover,
+html.ios-theme .textarea:hover {
+  border-color: transparent;
+  background-color: var(--ios-fill-strong);
+}
+
+html.ios-theme .input:focus,
+html.ios-theme .select:focus,
+html.ios-theme .textarea:focus,
+html.ios-theme .search-bar__input:focus {
+  background-color: #fff;
+  border-color: var(--ios-tint);
+  box-shadow: var(--shadow-focus-ring);
+}
+
+html.ios-theme .input.has-error,
+html.ios-theme .select.has-error,
+html.ios-theme .textarea.has-error {
+  background-color: var(--danger-soft);
+  border-color: var(--ios-red);
+}
+
+html.ios-theme .input:disabled,
+html.ios-theme .select:disabled,
+html.ios-theme .textarea:disabled {
+  background-color: var(--ios-fill);
+  opacity: 0.55;
+}
+
+html.ios-theme .input::placeholder,
+html.ios-theme .textarea::placeholder {
+  color: rgba(60, 60, 67, 0.3);
+}
+
+html.ios-theme .field-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding-left: var(--space-1);
+}
+
+html.ios-theme .field-hint {
+  padding-left: var(--space-1);
+}
+
+html.ios-theme fieldset {
+  border: none;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+}
+
+/* iOS toggle switch (51 x 31, green) */
+html.ios-theme .switch {
+  width: 51px;
+  height: 31px;
+}
+
+html.ios-theme .switch-track {
+  background: rgba(120, 120, 128, 0.32);
+  border-radius: 31px;
+}
+
+html.ios-theme .switch-track::before {
+  width: 27px;
+  height: 27px;
+  left: 2px;
+  top: 2px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), 0 1px 1px rgba(0, 0, 0, 0.16);
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+
+html.ios-theme .switch input:checked + .switch-track {
+  background: var(--ios-green);
+}
+
+html.ios-theme .switch input:checked + .switch-track::before {
+  transform: translateX(20px);
+}
+
+/* Round iOS-style checkbox / radio */
+html.ios-theme .checkbox {
+  border-radius: var(--radius-full);
+  border-color: rgba(60, 60, 67, 0.3);
+}
+
+html.ios-theme .checkbox:checked,
+html.ios-theme .radio:checked {
+  background: var(--ios-tint);
+  border-color: var(--ios-tint);
+}
+
+/* ==========================================================================
+   TABS — segmented control + tinted underline tabs
+   ========================================================================== */
+
+html.ios-theme .tabs {
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .tabs__item.is-active,
+html.ios-theme .ed-tab.is-active {
+  color: var(--ios-tint);
+}
+
+html.ios-theme .tabs__item.is-active::after {
+  background: var(--ios-tint);
+}
+
+html.ios-theme .ed-tabs {
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .ed-tab.is-active {
+  border-bottom-color: var(--ios-tint);
+}
+
+html.ios-theme .ed-tab__count {
+  background: var(--ios-fill);
+}
+
+/* Pill tabs become an iOS segmented control */
+html.ios-theme .tabs-pill {
+  background: var(--ios-fill);
+  border-radius: 9px;
+  padding: 2px;
+}
+
+html.ios-theme .tabs-pill .tabs__item {
+  border-radius: 7px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+html.ios-theme .tabs-pill .tabs__item.is-active {
+  background: #fff;
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12), 0 3px 1px rgba(0, 0, 0, 0.04);
+}
+
+/* ==========================================================================
+   TABLES — clean inset list rows
+   ========================================================================== */
+
+html.ios-theme .data-table thead th {
+  background: transparent;
+  border-bottom: 0.5px solid var(--ios-separator);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+html.ios-theme .data-table tbody td {
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .data-table tbody tr:active {
+  background: var(--ios-fill);
+}
+
+html.ios-theme .pagination__btn {
+  border-radius: var(--radius-full);
+  color: var(--ios-tint);
+}
+
+html.ios-theme .pagination__btn.is-active {
+  background: var(--ios-tint);
+  color: #fff;
+}
+
+/* ==========================================================================
+   BADGES — soft tinted capsules
+   ========================================================================== */
+
+html.ios-theme .badge {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  height: 22px;
+  padding: 0 9px;
+}
+
+html.ios-theme .badge-primary {
+  background: var(--ios-tint-soft);
+  color: var(--ios-tint-pressed);
+}
+
+html.ios-theme .avatar {
+  background: var(--ios-tint-soft);
+  color: var(--ios-tint);
+}
+
+html.ios-theme .tag {
+  background: var(--ios-fill);
+}
+
+/* ==========================================================================
+   OVERLAYS — modals, sheets, menus, toasts (all frosted)
+   ========================================================================== */
+
+html.ios-theme .modal-overlay {
+  background: var(--surface-overlay);
+  -webkit-backdrop-filter: blur(3px);
+          backdrop-filter: blur(3px);
+}
+
+html.ios-theme .modal {
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-xl);
+}
+
+html.ios-theme .modal-title {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html.ios-theme .modal-close {
+  background: var(--ios-fill);
+  color: var(--text-secondary);
+  border-radius: var(--radius-full);
+}
+
+html.ios-theme .dropdown-menu {
+  background: var(--ios-glass-strong);
+  -webkit-backdrop-filter: var(--ios-blur);
+          backdrop-filter: var(--ios-blur);
+  border: 0.5px solid var(--ios-separator);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+}
+
+html.ios-theme .dropdown-item {
+  border-radius: 9px;
+}
+
+html.ios-theme .dropdown-item:active {
+  background: var(--ios-fill-strong);
+}
+
+html.ios-theme .dropdown-divider {
+  height: 0.5px;
+  background: var(--ios-separator);
+}
+
+html.ios-theme .notification-bell__dropdown,
+html.ios-theme .flash-notification {
+  background: var(--ios-glass-strong);
+  -webkit-backdrop-filter: var(--ios-blur);
+          backdrop-filter: var(--ios-blur);
+  border: 0.5px solid var(--ios-separator);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+}
+
+html.ios-theme .notification-bell__header {
+  background: transparent;
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .notification-bell__item {
+  background: transparent;
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+html.ios-theme .notification-bell__item:hover {
+  background: var(--surface-hover);
+}
+
+html.ios-theme .notification-bell__badge {
+  background: var(--ios-red);
+}
+
+html.ios-theme .notification-bell__mark-all {
+  color: var(--ios-tint);
+}
+
+/* iOS notification banner */
+html.ios-theme .toast {
+  background: rgba(28, 28, 30, 0.88);
+  -webkit-backdrop-filter: var(--ios-blur);
+          backdrop-filter: var(--ios-blur);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lg);
+}
+
+html.ios-theme .alert {
+  border-radius: var(--radius-lg);
+  border: none;
+}
+
+html.ios-theme .spinner {
+  border-color: rgba(60, 60, 67, 0.18);
+  border-top-color: rgba(60, 60, 67, 0.7);
+}
+
+/* ==========================================================================
+   AUTH
+   ========================================================================== */
+
+html.ios-theme .auth-layout-simple {
+  background: var(--ios-bg-grouped);
+}
+
+html.ios-theme .auth-layout-simple__panel {
+  border-radius: 22px;
+  box-shadow: var(--shadow-md);
+}
+
+html.ios-theme .auth-layout__brand {
+  background: linear-gradient(160deg, #0a84ff 0%, #0062cc 100%);
+}
+
+/* ==========================================================================
+   PHONE & TABLET — bottom-sheet modals with grab handle, rounded drawer
+   ========================================================================== */
+
+@media (max-width: 960px) {
+  html.ios-theme .sidebar {
+    border-radius: 0 20px 20px 0;
+    border-right: none;
+  }
+}
+
+@media (max-width: 640px) {
+  html.ios-theme .modal,
+  html.ios-theme .modal-sm,
+  html.ios-theme .modal-lg,
+  html.ios-theme .modal-xl {
+    border-radius: 20px 20px 0 0;
+    background: var(--ios-bg-grouped);
+  }
+
+  /* Grab handle */
+  html.ios-theme .modal::before {
+    content: "";
+    flex-shrink: 0;
+    width: 36px;
+    height: 5px;
+    margin: 8px auto 2px;
+    border-radius: 3px;
+    background: rgba(60, 60, 67, 0.3);
+  }
+
+  html.ios-theme .modal-header {
+    background: transparent;
+    border-bottom: none;
+    padding-bottom: var(--space-2);
+  }
+
+  html.ios-theme .modal-body {
+    background: transparent;
+  }
+
+  html.ios-theme .modal-footer {
+    background: var(--ios-glass-strong);
+    -webkit-backdrop-filter: var(--ios-blur);
+            backdrop-filter: var(--ios-blur);
+    border-top: 0.5px solid var(--ios-separator);
+  }
+
+  /* Big, thumb-friendly sheet buttons */
+  html.ios-theme .modal-footer .btn,
+  html.ios-theme .form-actions .btn {
+    height: 50px;
+    border-radius: 14px;
+    font-size: 1rem;
+  }
+
+  /* Page-header buttons stay compact (set in mobile.css) but go iOS-round */
+  html.ios-theme .page-header__actions .btn {
+    border-radius: 10px;
+  }
+
+  html.ios-theme .toast-stack {
+    top: calc(var(--space-2) + var(--safe-top));
+  }
+}
+
+/* ==========================================================================
+   PRINT — switch the glass effects off
+   ========================================================================== */
+
+@media print {
+  html.ios-theme .navbar,
+  html.ios-theme .sidebar {
+    -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+  }
+}
+
+/* ==========================================================================
+   BROWSERS WITHOUT backdrop-filter: fall back to solid colours
+   ========================================================================== */
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html.ios-theme .navbar { background: #f9f9f9; }
+  html.ios-theme .sidebar,
+  html.ios-theme .dropdown-menu,
+  html.ios-theme .notification-bell__dropdown,
+  html.ios-theme .flash-notification,
+  html.ios-theme .modal-footer { background: #ffffff; }
+  html.ios-theme .toast { background: #1c1c1e; }
+}

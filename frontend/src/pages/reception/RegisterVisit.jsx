@@ -10,6 +10,19 @@ import LoadingSpinner from "../../components/LoadingSpinner";
 import PatientSearch from "../../components/PatientSearch";
 import { formatCurrency, formatDate } from "../../utils/formatters";
 
+const EMPTY_CARRYOVER = {
+  consultation_date: "",
+  department_name: "",
+  doctor_name: "",
+  reference_number: "",
+  complaint: "",
+  diagnosis: "",
+  treatment_summary: "",
+  total_billed: "",
+  total_paid: "",
+  follow_up_valid_until: "",
+};
+
 // Turns a follow_ups array from the API into { [departmentId]: window }.
 const toFollowUpMap = (list = []) => {
   const map = {};
@@ -33,6 +46,21 @@ export default function RegisterVisit() {
 
   const [errors, setErrors] = useState({});
   const [selectedPatient, setSelectedPatient] = useState(null);
+
+  // "Returning from the previous records": the patient already paid for a
+  // consultation before this system went live. No consultation fee is charged;
+  // a brief summary is captured so the doctor can see it in the consultation room.
+  const [isCarryover, setIsCarryover] = useState(false);
+  const [carryover, setCarryover] = useState(EMPTY_CARRYOVER);
+  const handleCarryoverChange = (e) => {
+    const { name, value } = e.target;
+    setCarryover((prev) => ({ ...prev, [name]: value }));
+    if (errors[`carryover_${name}`]) setErrors((prev) => ({ ...prev, [`carryover_${name}`]: "" }));
+  };
+  const carryoverBalance = Math.max(
+    (Number(carryover.total_billed) || 0) - (Number(carryover.total_paid) || 0),
+    0
+  );
 
   // Free follow-up windows for the selected patient, keyed by department id.
   // Display only — the backend re-checks eligibility when the visit is created.
@@ -95,12 +123,29 @@ export default function RegisterVisit() {
   const handlePatientClear = () => {
     setSelectedPatient(null);
     setForm((prev) => ({ ...prev, patient: "" }));
+    setIsCarryover(false);
+    setCarryover(EMPTY_CARRYOVER);
   };
 
   const validate = () => {
     const newErrors = {};
     if (!form.patient) newErrors.patient = "Please select a patient";
     if (!form.department) newErrors.department = "Department is required";
+    if (isCarryover) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (!carryover.consultation_date) newErrors.carryover_consultation_date = "Date of the previous consultation is required";
+      else if (carryover.consultation_date > today) newErrors.carryover_consultation_date = "Cannot be in the future";
+      if (!carryover.reference_number.trim()) newErrors.carryover_reference_number = "Old receipt / file number is required";
+      if (!carryover.diagnosis.trim() && !carryover.complaint.trim())
+        newErrors.carryover_diagnosis = "Enter the complaint or diagnosis";
+      if (!carryover.follow_up_valid_until) newErrors.carryover_follow_up_valid_until = "Follow-up valid-until date is required";
+      else if (carryover.follow_up_valid_until < today) newErrors.carryover_follow_up_valid_until = "This follow-up window has already expired";
+      const billed = Number(carryover.total_billed);
+      const paid = Number(carryover.total_paid);
+      if (carryover.total_billed === "" || Number.isNaN(billed) || billed < 0) newErrors.carryover_total_billed = "Enter the total billed";
+      if (carryover.total_paid === "" || Number.isNaN(paid) || paid < 0) newErrors.carryover_total_paid = "Enter the total paid";
+      else if (paid > billed) newErrors.carryover_total_paid = "Paid cannot exceed billed";
+    }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -111,9 +156,21 @@ export default function RegisterVisit() {
 
     setLoading(true);
     try {
-      const res = await registerVisit(form);
+      const payload = isCarryover
+        ? {
+            ...form,
+            carryover: {
+              ...carryover,
+              total_billed: Number(carryover.total_billed),
+              total_paid: Number(carryover.total_paid),
+            },
+          }
+        : form;
+      const res = await registerVisit(payload);
       const created = res?.data ?? res;
-      if (created?.is_follow_up) {
+      if (created?.is_carryover) {
+        toast.success("Visit registered from previous records — no consultation fee charged.");
+      } else if (created?.is_follow_up) {
         toast.success("Follow-up visit registered — no consultation fee charged.");
       } else {
         toast.success("Visit registered successfully!");
@@ -245,6 +302,8 @@ export default function RegisterVisit() {
                         {dept.name} (
                         {followUp
                           ? "Free — follow-up"
+                          : isCarryover
+                          ? "Free — previous records"
                           : formatCurrency(dept.consultation_fee)}
                         )
                       </option>
@@ -310,6 +369,124 @@ export default function RegisterVisit() {
               </div>
             )}
 
+            {/* Previous-records (go-live) carry-over — only offered when no system follow-up applies */}
+            {selectedPatient && !activeFollowUp && (
+              <div
+                style={{
+                  marginBottom: 'var(--space-4)',
+                  padding: 'var(--space-3)',
+                  border: '1px solid var(--border-default)',
+                  borderRadius: 'var(--radius-md)',
+                }}
+              >
+                <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={isCarryover}
+                    onChange={(e) => setIsCarryover(e.target.checked)}
+                    style={{ marginTop: 4 }}
+                  />
+                  <span>
+                    <strong>Returning patient from the previous records (already paid)</strong>
+                    <div className="text-xs text-muted">
+                      Use only for a consultation done before this system went live. No consultation fee is
+                      charged; the details below are saved so the doctor can see them. New patients are
+                      registered as normal.
+                    </div>
+                  </span>
+                </label>
+
+                {isCarryover && (
+                  <div style={{ marginTop: 'var(--space-3)' }}>
+                    <div className="field-row">
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_date">
+                          Previous consultation date <span className="required">*</span>
+                        </label>
+                        <input id="co_date" type="date" name="consultation_date"
+                          className={`input ${errors.carryover_consultation_date ? "has-error" : ""}`}
+                          value={carryover.consultation_date} onChange={handleCarryoverChange} />
+                        {errors.carryover_consultation_date && <div className="field-error">{errors.carryover_consultation_date}</div>}
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_ref">
+                          Old receipt / file no. <span className="required">*</span>
+                        </label>
+                        <input id="co_ref" type="text" name="reference_number" maxLength={60}
+                          className={`input ${errors.carryover_reference_number ? "has-error" : ""}`}
+                          value={carryover.reference_number} onChange={handleCarryoverChange} />
+                        {errors.carryover_reference_number && <div className="field-error">{errors.carryover_reference_number}</div>}
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_valid">
+                          Follow-up valid until <span className="required">*</span>
+                        </label>
+                        <input id="co_valid" type="date" name="follow_up_valid_until"
+                          className={`input ${errors.carryover_follow_up_valid_until ? "has-error" : ""}`}
+                          value={carryover.follow_up_valid_until} onChange={handleCarryoverChange} />
+                        {errors.carryover_follow_up_valid_until && <div className="field-error">{errors.carryover_follow_up_valid_until}</div>}
+                      </div>
+                    </div>
+
+                    <div className="field-row">
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_dept">Department (previous)</label>
+                        <input id="co_dept" type="text" name="department_name" className="input"
+                          value={carryover.department_name} onChange={handleCarryoverChange} />
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_doc">Doctor (previous)</label>
+                        <input id="co_doc" type="text" name="doctor_name" className="input"
+                          value={carryover.doctor_name} onChange={handleCarryoverChange} />
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <label className="field-label" htmlFor="co_diag">Diagnosis / complaint <span className="required">*</span></label>
+                      <input id="co_diag" type="text" name="diagnosis" maxLength={255}
+                        className={`input ${errors.carryover_diagnosis ? "has-error" : ""}`}
+                        placeholder="e.g. Malaria, severe headache"
+                        value={carryover.diagnosis} onChange={handleCarryoverChange} />
+                      {errors.carryover_diagnosis && <div className="field-error">{errors.carryover_diagnosis}</div>}
+                    </div>
+
+                    <div className="field">
+                      <label className="field-label" htmlFor="co_tx">Treatment given / medicines / tests (brief)</label>
+                      <textarea id="co_tx" name="treatment_summary" className="textarea" rows={2}
+                        value={carryover.treatment_summary} onChange={handleCarryoverChange} />
+                    </div>
+
+                    <div className="field-row">
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_billed">Total billed <span className="required">*</span></label>
+                        <input id="co_billed" type="number" min="0" step="0.01" name="total_billed"
+                          className={`input ${errors.carryover_total_billed ? "has-error" : ""}`}
+                          value={carryover.total_billed} onChange={handleCarryoverChange} />
+                        {errors.carryover_total_billed && <div className="field-error">{errors.carryover_total_billed}</div>}
+                      </div>
+                      <div className="field">
+                        <label className="field-label" htmlFor="co_paid">Total paid <span className="required">*</span></label>
+                        <input id="co_paid" type="number" min="0" step="0.01" name="total_paid"
+                          className={`input ${errors.carryover_total_paid ? "has-error" : ""}`}
+                          value={carryover.total_paid} onChange={handleCarryoverChange} />
+                        {errors.carryover_total_paid && <div className="field-error">{errors.carryover_total_paid}</div>}
+                      </div>
+                      <div className="field">
+                        <label className="field-label">Remaining</label>
+                        <div className="input" style={{ display: "flex", alignItems: "center" }}>
+                          <strong>{formatCurrency(carryoverBalance)}</strong>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-xs text-muted">
+                      Billed / paid / remaining are saved for reference only. They are not added to this system's
+                      invoices or revenue.
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Doctor */}
             <div className="field">
               <label className="field-label" htmlFor="doctor">
@@ -354,7 +531,7 @@ export default function RegisterVisit() {
                 ) : (
                   <>
                     <i className="bi bi-clipboard-plus  me-1"></i>
-                    {activeFollowUp ? "Register Follow-up Visit" : "Register Visit"}
+                    {activeFollowUp ? "Register Follow-up Visit" : isCarryover ? "Register (Previous Records)" : "Register Visit"}
                   </>
                 )}
               </button>

@@ -13,7 +13,8 @@
 //
 // Results are shown in a clean two-column table (Medicine | Price). If
 // `renderOption` is passed, each row is a single full-width cell containing
-// whatever that function returns.
+// whatever that function returns (the cell is allowed to shrink so long names
+// truncate and the Edit column always stays visible).
 //
 // CLINICAL STAFF TOOLS (fully opt-out)
 //   Doctors, nurses, pharmacists, Super Admin and Group Admin get:
@@ -26,6 +27,11 @@
 //   Hidden medicines are removed from normal pickers; editors still see them
 //   (greyed out, not selectable) so they can un-hide them.
 //   Everyone else sees the component exactly as before.
+//
+// EXTRA EXPORTS (for pages that render their own medicine lists)
+//   MedicineEditModal   the edit pop-up
+//   MedicineAddModal    the add pop-up
+//   useCanEditMedicine  true when the current user may edit/add medicines
 //
 // Props
 //   onSelect(medicine)  called when the user picks a medicine         (required)
@@ -95,6 +101,19 @@ const fetchRole = () => {
   }
   return rolePromise;
 };
+
+// For pages that render their own medicine lists and need the same edit rights.
+export function useCanEditMedicine() {
+  const [role, setRole] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    fetchRole().then((r) => alive && setRole(r));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return EDIT_ROLES.includes(role);
+}
 
 const defaultSearchFn = async (query, includeHidden) => {
   const data = await searchMedicines(query, { includeHidden });
@@ -307,7 +326,7 @@ const footerHintStyle = {
 // Edit modal (rendered as a NESTED Modal so it stacks cleanly on top of the
 // parent dialog without hand-rolled portals or z-index juggling).
 // ---------------------------------------------------------------------------
-function MedicineEditModal({ medicine, onClose, onSaved }) {
+export function MedicineEditModal({ medicine, onClose, onSaved }) {
   const [form, setForm] = useState(() => toForm(medicine));
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -565,7 +584,7 @@ function MedicineEditModal({ medicine, onClose, onSaved }) {
 // ---------------------------------------------------------------------------
 // Add-medicine modal: creates the medicine AND its first stock batch.
 // ---------------------------------------------------------------------------
-function MedicineAddModal({ initialName, onClose, onCreated }) {
+export function MedicineAddModal({ initialName, onClose, onCreated }) {
   const initial = useMemo(() => emptyAddForm(initialName), [initialName]);
   const [form, setForm] = useState(initial);
   const [saving, setSaving] = useState(false);
@@ -1018,6 +1037,7 @@ export default function MedicineSearch({
               boxShadow: "var(--shadow-lg)",
               maxHeight: 300,
               overflowY: "auto",
+              overflowX: "hidden",
             }}
           >
             <table style={tableStyle}>
@@ -1057,7 +1077,9 @@ export default function MedicineSearch({
                       }
                     >
                       {renderOption ? (
-                        <td style={tdStyle}>
+                        // width:100% + maxWidth:0 lets the cell shrink so long
+                        // names truncate and the Edit column stays in view.
+                        <td style={{ ...tdStyle, width: "100%", maxWidth: 0 }}>
                           {hidden && (
                             <span
                               style={{

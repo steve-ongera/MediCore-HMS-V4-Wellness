@@ -3,20 +3,22 @@ from datetime import date
 from django.db.models import Q, Case, When, Value, IntegerField
 from rest_framework.exceptions import ValidationError, APIException
 from rest_framework.permissions import IsAuthenticated, BasePermission
+from django.db.models import Q, Case, When, Value, IntegerField, Prefetch
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
-
+from inpatient.models import Bed, BedStatus, Admission, AdmissionDiagnosis
 from api.views import BaseModelViewSet, OutOfStockError
 from api.models import (
     Patient, Visit, VisitStatus, ConsultationType, Department, Role,
     User, Invoice, InvoiceSourceType, MedicineBatch, StockTransaction, StockTransactionType,
     Consultation, ConsultationStatus, LabOrder, LabOrderStatus, RadiologyOrder, RadiologyOrderStatus,
-    LabTestCatalog, RadiologyTestCatalog,
+    LabTestCatalog, RadiologyTestCatalog,  ICD10Code
 )
+from rest_framework.exceptions import ValidationError, APIException, NotFound
 from api.permissions import (
     HasRole, IsReceptionist, IsCashierOrAccountant, IsNurse, IsDoctor, ReadOnlyOrSuperAdmin, IsITSupportOrSuperAdmin,IsFrontOfficeStaff
 )
@@ -30,25 +32,53 @@ from .models import (
     Ward, Bed, BedStatus, Admission, AdmissionStatus, BedTransfer,
     WardRound, NursingNote, InpatientVitals, MedicationOrder,
     MedicationAdministration, AdministrationStatus, BedCharge,
-    ProcedureCatalog, InpatientProcedure, ProcedureStatus,
+    ProcedureCatalog, InpatientProcedure, ProcedureStatus, AdmissionDiagnosis
 )
 from .serializers import (
     WardSerializer, BedSerializer, AdmissionSerializer, AdmissionListSerializer,
     AdmitPatientSerializer, DischargeSerializer, BedTransferSerializer,
     WardRoundSerializer, NursingNoteSerializer, InpatientVitalsSerializer,
     MedicationOrderSerializer, MedicationAdministrationSerializer, BedChargeSerializer,
-    ProcedureCatalogSerializer, InpatientProcedureSerializer,
-    OrderProcedureSerializer, OrderLabSerializer, OrderRadiologySerializer, QuickAddProcedureSerializer ,
+    ProcedureCatalogSerializer, InpatientProcedureSerializer, BulkCreateBedsSerializer,
+    OrderProcedureSerializer, OrderLabSerializer, OrderRadiologySerializer, QuickAddProcedureSerializer ,  AdmissionDiagnosisSerializer, AddAdmissionDiagnosisSerializer
 )
-
+from rest_framework.permissions import IsAuthenticated, BasePermission, SAFE_METHODS
+from rest_framework.exceptions import ValidationError, APIException, NotFound, PermissionDenied
+import re
 
 # ---------------------------------------------------------------------------
 # Wards & Beds
 # ---------------------------------------------------------------------------
+# Roles allowed to create/edit wards and beds. Everyone authenticated can still READ.
+# IT support is kept because they already use /inpatient/beds.
+INPATIENT_WARD_ROLES = (
+    Role.DOCTOR, Role.NURSE, Role.RECEPTIONIST,
+    Role.SUPER_ADMIN, Role.GROUP_ADMIN, Role.IT_SUPPORT_OFFICER,
+)
+
+
+class CanManageWardsAndBeds(BasePermission):
+    message = "You are not permitted to create or edit wards and beds."
+
+    def has_permission(self, request, view):
+        u = request.user
+        if not (u and u.is_authenticated):
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return u.role in INPATIENT_WARD_ROLES
+
+
+def _natural_key(text):
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", text or "")]
+
+
 class WardViewSet(BaseModelViewSet):
     queryset = Ward.objects.filter(is_active=True)
     serializer_class = WardSerializer
+    permission_classes = [CanManageWardsAndBeds]
     search_fields = ["name"]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]  # <-- add "delete
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -58,6 +88,28 @@ class WardViewSet(BaseModelViewSet):
             qs = qs.filter(branch_id__in=accessible)
         return qs
 
+    def _branch_id(self):
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(self.request.user)
+        if accessible is None:  # GROUP_ADMIN / superuser
+            branch_id = (
+                self.request.data.get("branch")
+                or self.request.headers.get("X-Branch-Context")
+                or self.request.user.branch_id
+            )
+        else:
+            branch_id = self.request.user.branch_id  # never trust the payload
+        if not branch_id:
+            raise ValidationError({"branch": "No branch selected. Pick a branch first."})
+        return branch_id
+
+    def perform_create(self, serializer):
+        serializer.save(branch_id=self._branch_id())
+
+    def perform_update(self, serializer):
+        # A ward never changes branch after creation.
+        serializer.save(branch_id=serializer.instance.branch_id)
+
     @action(detail=False, methods=["get"], url_path="occupancy")
     def occupancy(self, request):
         data = [
@@ -65,19 +117,104 @@ class WardViewSet(BaseModelViewSet):
                 "id": str(w.id),
                 "name": w.name,
                 "ward_type": w.ward_type,
+                "floor": w.floor,
+                "gender_restriction": w.gender_restriction,
+                "default_daily_rate": str(w.default_daily_rate),
                 "capacity": w.bed_capacity,
                 "occupied": w.occupied_beds,
                 "available": w.bed_capacity - w.occupied_beds,
             }
-            for w in self.get_queryset()
+            for w in self.get_queryset().order_by("name")
         ]
         return Response(data)
 
+    @action(detail=True, methods=["get"], url_path="beds")
+    def ward_beds(self, request, pk=None):
+        """GET /wards/{id}/beds/ - every bed in the ward, with the admitted patient (if any)."""
+        ward = self.get_object()
+        beds = sorted(ward.beds.filter(is_deleted=False), key=lambda b: _natural_key(b.bed_number))
+
+        admissions = (
+            Admission.objects.filter(bed__in=beds, status=AdmissionStatus.ADMITTED)
+            .select_related("patient", "attending_doctor")
+        )
+        by_bed = {a.bed_id: a for a in admissions}
+
+        rows = []
+        for bed in beds:
+            a = by_bed.get(bed.id)
+            patient = None
+            if a:
+                p = a.patient
+                patient = {
+                    "admission_id": str(a.id),
+                    "admission_number": a.admission_number,
+                    "admission_type": a.admission_type,
+                    "admission_date": a.admission_date,
+                    "length_of_stay_days": a.length_of_stay_days,
+                    "diagnosis": a.admission_diagnosis,
+                    "attending_doctor": a.attending_doctor.get_full_name() if a.attending_doctor else None,
+                    "patient_id": str(p.id),
+                    "patient_name": p.full_name,
+                    "hospital_number": p.hospital_number,
+                    "gender": p.gender,
+                    "age": p.age,
+                    "phone": p.phone,
+                }
+            rows.append({
+                "id": str(bed.id),
+                "bed_number": bed.bed_number,
+                "status": bed.status,
+                "daily_rate": str(bed.daily_rate),
+                "daily_rate_override": str(bed.daily_rate_override) if bed.daily_rate_override is not None else None,
+                "patient": patient,
+            })
+
+        occupied = sum(1 for r in rows if r["status"] == BedStatus.OCCUPIED)
+        return Response({
+            "ward": {
+                "id": str(ward.id), "name": ward.name, "ward_type": ward.ward_type,
+                "floor": ward.floor, "gender_restriction": ward.gender_restriction,
+                "default_daily_rate": str(ward.default_daily_rate),
+                "capacity": len(rows), "occupied": occupied, "available": len(rows) - occupied,
+            },
+            "beds": rows,
+        })
+
+
+    def perform_destroy(self, instance):
+        # The queryset is already branch-scoped, so another branch's ward is a 404.
+        blocking = Bed.objects.filter(
+            ward=instance, status__in=[BedStatus.OCCUPIED, BedStatus.RESERVED]
+        ).count()
+        has_admitted = Admission.objects.filter(
+            bed__ward=instance, status=AdmissionStatus.ADMITTED
+        ).exists()
+        if blocking or has_admitted:
+            raise ValidationError({
+                "detail": (
+                    f"Cannot delete {instance.name}: it still has occupied or reserved beds. "
+                    f"Discharge or transfer those patients first."
+                )
+            })
+
+        import uuid
+        with transaction.atomic():
+            # Ward.name is globally unique, so rename the deleted row to free the
+            # name for reuse (e.g. re-creating "General Ward" later).
+            instance.name = f"{instance.name[:100]} [deleted {uuid.uuid4().hex[:6]}]"
+            instance.save(update_fields=["name"])
+            instance.soft_delete()
+            # Take the ward's beds out of circulation too.
+            Bed.objects.filter(ward=instance).update(is_deleted=True, deleted_at=timezone.now())
+
+
 class BedViewSet(BaseModelViewSet):
-    permission_classes = [ WithinBedLimit]
+    permission_classes = [CanManageWardsAndBeds, WithinBedLimit]
     queryset = Bed.objects.select_related("ward", "ward__branch").all()
     serializer_class = BedSerializer
     filterset_fields = ["ward", "status"]
+    http_method_names = ["get", "post", "patch", "head", "options"]
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -87,6 +224,20 @@ class BedViewSet(BaseModelViewSet):
             qs = qs.filter(ward__branch_id__in=accessible)
         return qs
 
+    def _check_ward_access(self, ward):
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(self.request.user)
+        if accessible is not None and ward.branch_id not in accessible:
+            raise PermissionDenied("This ward belongs to a different branch.")
+
+    def perform_create(self, serializer):
+        self._check_ward_access(serializer.validated_data["ward"])
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._check_ward_access(serializer.instance.ward)
+        serializer.save()
+
     @action(detail=False, methods=["get"], url_path="available")
     def available(self, request):
         ward_id = request.query_params.get("ward")
@@ -95,6 +246,32 @@ class BedViewSet(BaseModelViewSet):
             qs = qs.filter(ward_id=ward_id)
         return Response(BedSerializer(qs, many=True).data)
 
+    @action(detail=False, methods=["post"], url_path="bulk-create")
+    def bulk_create(self, request):
+        """POST /beds/bulk-create/ { ward, prefix, start, count, daily_rate_override? } -> A1, A2, A3..."""
+        serializer = BulkCreateBedsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        ward = Ward.objects.filter(pk=d["ward"], is_active=True).first()
+        if not ward:
+            raise ValidationError({"ward": "Ward not found."})
+        self._check_ward_access(ward)
+
+        names = [f"{d['prefix']}{n}" for n in range(d["start"], d["start"] + d["count"])]
+        if any(len(n) > 20 for n in names):
+            raise ValidationError({"prefix": "Bed numbers cannot be longer than 20 characters."})
+
+        existing = list(Bed.all_objects.filter(ward=ward, bed_number__in=names).values_list("bed_number", flat=True))
+        if existing:
+            raise ValidationError({"bed_number": f"These beds already exist in this ward: {', '.join(existing[:10])}"})
+
+        with transaction.atomic():
+            created = [
+                Bed.objects.create(ward=ward, bed_number=n, daily_rate_override=d.get("daily_rate_override"))
+                for n in names
+            ]
+        return Response(BedSerializer(created, many=True).data, status=status.HTTP_201_CREATED)
 
 # ---------------------------------------------------------------------------
 # Admissions
@@ -363,6 +540,64 @@ class AdmissionViewSet(BaseModelViewSet):
             proc.save(update_fields=["invoice"])
 
         return Response(InpatientProcedureSerializer(proc).data, status=status.HTTP_201_CREATED)
+
+
+
+    @action(detail=True, methods=["post"], url_path="add-diagnosis")
+    def add_diagnosis(self, request, pk=None):
+        admission = self.get_object()
+        if admission.status != AdmissionStatus.ADMITTED:
+            raise ValidationError({"detail": "Admission is already closed."})
+
+        serializer = AddAdmissionDiagnosisSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        icd = ICD10Code.objects.filter(code__iexact=d["code"].strip()).first()
+        if not icd:
+            raise ValidationError({"code": "ICD-10 code not found. Add it from the search box first."})
+        if admission.diagnoses.filter(code__iexact=icd.code).exists():
+            raise ValidationError({"code": f"{icd.code} is already on this admission."})
+
+        with transaction.atomic():
+            # The first diagnosis is always primary; otherwise only if asked.
+            make_primary = d["is_primary"] or not admission.diagnoses.exists()
+            if make_primary:
+                admission.diagnoses.filter(is_primary=True).update(is_primary=False)
+            diagnosis = AdmissionDiagnosis.objects.create(
+                admission=admission, icd10=icd, code=icd.code, description=icd.description,
+                is_primary=make_primary, notes=d.get("notes", ""), diagnosed_by=request.user,
+            )
+            admission.icd10_codes.add(icd)  # keep the existing M2M in sync
+            # Fill the free-text field only if nobody has typed one.
+            if make_primary and not admission.admission_diagnosis.strip():
+                admission.admission_diagnosis = f"{icd.code} — {icd.description}"
+                admission.save(update_fields=["admission_diagnosis"])
+
+        return Response(AdmissionDiagnosisSerializer(diagnosis).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["delete"], url_path=r"diagnoses/(?P<diagnosis_id>[^/.]+)")
+    def remove_diagnosis(self, request, pk=None, diagnosis_id=None):
+        admission = self.get_object()
+        if admission.status != AdmissionStatus.ADMITTED:
+            raise ValidationError({"detail": "Admission is already closed."})
+
+        diagnosis = admission.diagnoses.filter(pk=diagnosis_id).first()
+        if not diagnosis:
+            raise NotFound("Diagnosis not found on this admission.")
+
+        with transaction.atomic():
+            was_primary = diagnosis.is_primary
+            icd = diagnosis.icd10
+            diagnosis.delete()
+            if icd:
+                admission.icd10_codes.remove(icd)
+            if was_primary:  # promote the oldest remaining one
+                nxt = admission.diagnoses.order_by("diagnosed_at").first()
+                if nxt:
+                    nxt.is_primary = True
+                    nxt.save(update_fields=["is_primary"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
     
     
 class BedTransferViewSet(BaseModelViewSet):
@@ -405,13 +640,21 @@ class InpatientVitalsViewSet(BaseModelViewSet):
 # ---------------------------------------------------------------------------
 # Inpatient medication (separate from OPD Prescription/PharmacyDispense)
 # ---------------------------------------------------------------------------
+MED_ORDER_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+ 
+ 
 class MedicationOrderViewSet(BaseModelViewSet):
-    queryset = MedicationOrder.objects.select_related("medicine", "admission", "admission__visit", "admission__visit__branch").all()
+    queryset = (
+        MedicationOrder.objects
+        .select_related("medicine", "ordered_by", "admission", "admission__patient",
+                        "admission__visit", "admission__visit__branch")
+        .prefetch_related("administrations")
+        .all()
+    )
     serializer_class = MedicationOrderSerializer
     filterset_fields = ["admission", "is_active"]
     pagination_class = None
-
-
+ 
     def get_queryset(self):
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
@@ -419,10 +662,28 @@ class MedicationOrderViewSet(BaseModelViewSet):
         if accessible is not None:
             qs = qs.filter(admission__visit__branch_id__in=accessible)
         return qs
-
+ 
     def perform_create(self, serializer):
         serializer.save(ordered_by=self.request.user)
-
+ 
+    def _guard_editable(self, order):
+        if self.request.user.role not in MED_ORDER_EDIT_ROLES:
+            raise PermissionDenied("Only doctors can edit medication orders.")
+        if not order.is_active:
+            raise ValidationError({"detail": "This order was discontinued and can no longer be edited."})
+ 
+    def perform_update(self, serializer):
+        order = serializer.instance
+        self._guard_editable(order)
+        data = serializer.validated_data
+        data.pop("admission", None)  # an order never moves to another admission
+        new_medicine = data.get("medicine")
+        if new_medicine and new_medicine.pk != order.medicine_id and order.administrations.exists():
+            raise ValidationError({
+                "medicine": "Doses of this medicine were already given. Discontinue the order and create a new one."
+            })
+        serializer.save()
+ 
     @action(detail=True, methods=["post"], url_path="discontinue")
     def discontinue(self, request, pk=None):
         order = self.get_object()
@@ -432,14 +693,16 @@ class MedicationOrderViewSet(BaseModelViewSet):
         return Response(MedicationOrderSerializer(order).data)
 
 
+ 
 
 class MedicationAdministrationViewSet(BaseModelViewSet):
     queryset = MedicationAdministration.objects.select_related(
-        "medication_order__medicine", "medication_order__admission__visit__branch", "batch", "invoice"
+        "medication_order__medicine", "medication_order__admission__visit__branch", "batch", "invoice",
+        "administered_by",
     ).all()
     serializer_class = MedicationAdministrationSerializer
     filterset_fields = ["medication_order", "status"]
-
+ 
     def get_queryset(self):
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
@@ -447,25 +710,47 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
         if accessible is not None:
             qs = qs.filter(medication_order__admission__visit__branch_id__in=accessible)
         return qs
-
+ 
     def perform_create(self, serializer):
         order = serializer.validated_data["medication_order"]
         status_value = serializer.validated_data.get("status", AdministrationStatus.GIVEN)
-
+        admission = order.admission
+ 
+        # The queryset above is branch-scoped, but the order arrives as an id in
+        # the payload, so enforce the same scope here: you cannot record a dose
+        # against another branch's admission by guessing its order id.
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(self.request.user)
+        if accessible is not None:
+            order_branch_id = admission.visit.branch_id if admission.visit_id else None
+            if order_branch_id not in accessible:
+                raise PermissionDenied("This medication order belongs to a different branch.")
+ 
+        # A discontinued order (the DC button, or an edit-then-discontinue) must
+        # not keep being given or billed.
+        if not order.is_active:
+            raise ValidationError({"detail": "This medication order was discontinued. Create a new order to give it again."})
+ 
+        if admission.status != AdmissionStatus.ADMITTED:
+            raise ValidationError({"detail": "This admission is already closed. Doses can no longer be recorded."})
+ 
         if status_value == AdministrationStatus.GIVEN and not order.is_currently_due:
             raise ValidationError({
                 "detail": f"This dose was already given at {order.last_administered_at:%H:%M} and is not due again until {order.next_due_at:%H:%M}."
             })
-
+ 
+        # MISSED / REFUSED / HELD: record only - no stock movement, no billing.
         if status_value != AdministrationStatus.GIVEN:
             serializer.save(administered_by=self.request.user)
             return
-
+ 
+        # Read the order's CURRENT medicine and quantity. Doctors can now edit
+        # these while the order is active, so a dose always uses the latest
+        # values; doses already given keep the invoice they were billed with.
         medicine = order.medicine
         quantity = order.quantity
-        admission = order.admission
         admission_branch_id = admission.visit.branch_id if admission.visit_id else None
-
+ 
         # Without a branch we can't know which stock to draw from, so say so
         # instead of reporting a misleading "out of stock".
         if admission_branch_id is None:
@@ -473,14 +758,14 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
                 "This admission's visit has no branch set, so stock cannot be located. "
                 "Ask an administrator to assign the branch."
             )
-
+ 
         today = timezone.localdate()
-
+ 
         with transaction.atomic():
             # Unexpired stock at the admitting branch only, FEFO (earliest expiry first).
             # select_for_update locks the rows so two nurses can't draw the same stock
             # at the same moment.
-            branch_batches = (
+            branch_batches = list(
                 MedicineBatch.objects.select_for_update()
                 .filter(
                     medicine=medicine,
@@ -490,9 +775,9 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
                 )
                 .order_by("expiry_date")
             )
-
+ 
             batch = next((b for b in branch_batches if b.quantity_remaining >= quantity), None)
-
+ 
             if batch is None:
                 available = sum(b.quantity_remaining for b in branch_batches)
                 if available == 0:
@@ -504,18 +789,18 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
                     f"({available} in total across batches at this branch). "
                     f"Receive the stock as one batch or reduce the order quantity."
                 )
-
+ 
             admin_record = serializer.save(administered_by=self.request.user, batch=batch)
-
+ 
             batch.quantity_remaining -= quantity
             batch.save(update_fields=["quantity_remaining"])
-
+ 
             StockTransaction.objects.create(
                 medicine=medicine, batch=batch, transaction_type=StockTransactionType.STOCK_OUT,
                 quantity=quantity, reason=f"Inpatient administration - {admission.admission_number}",
                 performed_by=self.request.user,
             )
-
+ 
             invoice = Invoice.objects.create(
                 patient=admission.patient,
                 visit=admission.visit,

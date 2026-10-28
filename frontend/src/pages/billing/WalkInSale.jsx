@@ -1,9 +1,14 @@
 // src/pages/billing/WalkInSale.jsx
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { toast } from "../../context/ToastContext";
-import { searchMedicines, getMedicines, createOTCSale } from "../../services/api";
+import MedicineSearch, {
+  MedicineEditModal,
+  MedicineAddModal,
+  useCanEditMedicine,
+} from "../../components/MedicineSearch";
+import { searchMedicines, createOTCSale } from "../../services/api";
 import { formatDateTime } from "../../utils/formatters";
 import logoImage from "../../assets/logo.png";
 
@@ -33,8 +38,8 @@ const iconForUnit = (unit) => UNIT_ICONS[(unit || "").toLowerCase()] || "bi-caps
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
-  addressLine1: "P.O BOX 00000-80100, MOMBASA", // <-- your P.O. Box + address
-  addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke", // <-- phone + email
+  addressLine1: "P.O BOX 80700, MOMBASA", // <-- your P.O. Box + address
+  addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com", // <-- phone + email
   motto: "YOUR HEALTH, OUR PRIORITY", // <-- motto ("" to hide)
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)", // ("" to hide)
@@ -377,35 +382,6 @@ async function printReceiptPdf(sale) {
 function WalkInSaleStyles() {
   return (
     <style>{`
-      .wis-results {
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-md);
-        max-height: 280px;
-        overflow-y: auto;
-        box-shadow: var(--shadow-sm);
-      }
-      .wis-results__item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-3);
-        width: 100%;
-        padding: var(--space-3) var(--space-4);
-        border-bottom: 1px solid var(--border-subtle);
-        text-align: left;
-        transition: background var(--duration-fast) var(--ease-standard);
-      }
-      .wis-results__item:last-child {
-        border-bottom: none;
-      }
-      .wis-results__item:hover:not(:disabled) {
-        background: var(--surface-hover);
-      }
-      .wis-results__item:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-
       .wis-catalog {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -413,6 +389,13 @@ function WalkInSaleStyles() {
         max-height: 420px;
         overflow-y: auto;
         padding-right: var(--space-1);
+      }
+      .wis-catalog__item {
+        position: relative;
+        display: flex;
+      }
+      .wis-catalog__item .wis-catalog__card {
+        width: 100%;
       }
       .wis-catalog__card {
         display: flex;
@@ -436,6 +419,30 @@ function WalkInSaleStyles() {
       .wis-catalog__card:disabled {
         opacity: 0.45;
         cursor: not-allowed;
+      }
+      .wis-catalog__edit {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 24px;
+        height: 24px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--border-default);
+        border-radius: var(--radius-md);
+        background: var(--surface, #fff);
+        color: var(--text-secondary);
+        font-size: 0.7rem;
+        cursor: pointer;
+        opacity: 0;
+        transition: opacity var(--duration-fast) var(--ease-standard);
+      }
+      .wis-catalog__item:hover .wis-catalog__edit,
+      .wis-catalog__edit:focus-visible {
+        opacity: 1;
+      }
+      @media (hover: none) {
+        .wis-catalog__edit { opacity: 1; }
       }
       .wis-catalog__icon {
         width: 36px;
@@ -525,11 +532,10 @@ function WalkInSaleStyles() {
 }
 
 export default function WalkInSale() {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState([]);
-  const [searching, setSearching] = useState(false);
-  const debounceRef = useRef(null);
+  // Changing this key clears the MedicineSearch box after an item is added to the cart.
+  const [searchKey, setSearchKey] = useState(0);
 
+  // Every visible medicine, loaded once (no pagination) for the tap-to-add grid.
   const [catalog, setCatalog] = useState([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
 
@@ -546,10 +552,17 @@ export default function WalkInSale() {
   const [printing, setPrinting] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
+  // Edit / add medicine (same rights as the MedicineSearch dropdown).
+  const canEditMedicine = useCanEditMedicine();
+  const [editing, setEditing] = useState(null);
+  const [adding, setAdding] = useState(false);
+
   const loadCatalog = async () => {
     setCatalogLoading(true);
     try {
-      const data = await getMedicines({ page_size: 500 });
+      // Empty query = browse mode: the autocomplete endpoint returns every
+      // visible medicine A-Z, unpaginated.
+      const data = await searchMedicines("");
       setCatalog(toArray(data));
     } catch (err) {
       toast.error(err.message || "Failed to load medicine catalog");
@@ -562,25 +575,33 @@ export default function WalkInSale() {
     loadCatalog();
   }, []);
 
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (!query.trim()) {
-      setResults([]);
-      return;
-    }
-    debounceRef.current = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const data = await searchMedicines(query);
-        setResults(Array.isArray(data) ? data : data?.results ?? []);
-      } catch (err) {
-        toast.error(err.message || "Failed to search medicines");
-      } finally {
-        setSearching(false);
-      }
-    }, 350);
-    return () => clearTimeout(debounceRef.current);
-  }, [query]);
+  // Keeps the cart in sync when a medicine is edited (price, name, stock, hidden).
+  const syncUpdatedMedicine = (updated) => {
+    setCart((current) =>
+      current
+        .filter((item) => !(item.medicine.id === updated.id && updated.is_visible === false))
+        .map((item) => {
+          if (item.medicine.id !== updated.id) return item;
+          const medicine = { ...item.medicine, ...updated };
+          const max = Number(medicine.current_stock);
+          const quantity =
+            Number.isFinite(max) && max > 0 ? Math.min(item.quantity, max) : item.quantity;
+          return { ...item, medicine, quantity };
+        })
+    );
+    loadCatalog();
+  };
+
+  const handleMedicineSaved = (updated) => {
+    setEditing(null);
+    syncUpdatedMedicine(updated);
+  };
+
+  const handleMedicineCreated = (created) => {
+    setAdding(false);
+    toast.success(`${created.name} added`);
+    loadCatalog();
+  };
 
   const addToCart = (medicine) => {
     if (medicine.current_stock <= 0) return;
@@ -596,10 +617,14 @@ export default function WalkInSale() {
     });
   };
 
-  const handleSearchResultClick = (medicine) => {
-    addToCart(medicine);
-    setQuery("");
-    setResults([]);
+  // Called by MedicineSearch when a medicine is picked from the dropdown.
+  const handleMedicineSelect = (medicine) => {
+    if (Number(medicine.current_stock) <= 0) {
+      toast.error(`${medicine.name} is out of stock`);
+    } else {
+      addToCart(medicine);
+    }
+    setSearchKey((k) => k + 1); // clear the search box, ready for the next item
   };
 
   const updateQuantity = (medicineId, quantity) => {
@@ -693,7 +718,7 @@ export default function WalkInSale() {
       <div className="page-header">
         <div>
           <div className="page-eyebrow">Pharmacy</div>
-          <h1 className="page-title">Walk-in Sale</h1>
+          <h1 className="page-title">Walk-in Sale / POS</h1>
           <p className="page-subtitle">Sell medicine directly over the counter — no patient record required</p>
         </div>
       </div>
@@ -704,51 +729,54 @@ export default function WalkInSale() {
           <div className="card">
             <div className="card-header">
               <h2 className="card-title">Find Medicine</h2>
-              {!query.trim() && (
+              <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
                 <span className="text-xs text-faint">
                   {catalogLoading ? "Loading catalog..." : `${catalog.length} item${catalog.length !== 1 ? "s" : ""}`}
                 </span>
-              )}
+                {canEditMedicine && (
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setAdding(true)}>
+                    <i className="bi bi-plus-lg" style={{ marginRight: "var(--space-1)" }}></i>
+                    Add new medicine
+                  </button>
+                )}
+              </div>
             </div>
             <div className="card-body">
-              <input
-                className="input"
-                placeholder="Search by medicine or generic name..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                autoFocus
+              <MedicineSearch
+                key={searchKey}
+                id="walkin_medicine_search"
+                label="Search medicine"
+                placeholder="Click to browse or type a medicine / generic name..."
+                onSelect={handleMedicineSelect}
+                onMedicineUpdated={syncUpdatedMedicine}
+                onMedicineCreated={loadCatalog}
+                renderOption={(medicine) => (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "var(--space-3)",
+                      opacity: Number(medicine.current_stock) <= 0 ? 0.5 : 1,
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{medicine.name}</div>
+                      <div className="text-2xs text-faint truncate">
+                        {medicine.generic_name || "—"} &middot;{" "}
+                        {Number(medicine.current_stock) <= 0
+                          ? "Out of stock"
+                          : `${medicine.current_stock} ${medicine.unit}${medicine.current_stock !== 1 ? "s" : ""} in stock`}
+                      </div>
+                    </div>
+                    <span className="font-mono text-sm flex-shrink-0">
+                      KES {Number(medicine.unit_price).toLocaleString()}
+                    </span>
+                  </div>
+                )}
               />
 
-              {searching && <p className="text-xs text-faint mt-2">Searching...</p>}
-
-              {query.trim() ? (
-                results.length > 0 ? (
-                  <div className="wis-results mt-2">
-                    {results.map((medicine) => (
-                      <button
-                        type="button"
-                        key={medicine.id}
-                        className="wis-results__item"
-                        onClick={() => handleSearchResultClick(medicine)}
-                        disabled={medicine.current_stock <= 0}
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium truncate">{medicine.name}</div>
-                          <div className="text-2xs text-faint truncate">
-                            {medicine.generic_name || "—"} &middot; {medicine.current_stock} {medicine.unit}
-                            {medicine.current_stock !== 1 ? "s" : ""} in stock
-                          </div>
-                        </div>
-                        <span className="font-mono text-sm flex-shrink-0">
-                          KES {Number(medicine.unit_price).toLocaleString()}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  !searching && <p className="text-xs text-faint mt-2">No matches for "{query}".</p>
-                )
-              ) : catalogLoading ? (
+              {catalogLoading ? (
                 <p className="text-xs text-faint mt-3">Loading medicines...</p>
               ) : catalog.length === 0 ? (
                 <div className="empty-state">
@@ -761,27 +789,38 @@ export default function WalkInSale() {
               ) : (
                 <div className="wis-catalog mt-3">
                   {catalog.map((medicine) => (
-                    <button
-                      type="button"
-                      key={medicine.id}
-                      className="wis-catalog__card"
-                      onClick={() => addToCart(medicine)}
-                      disabled={medicine.current_stock <= 0}
-                      title={medicine.current_stock <= 0 ? "Out of stock" : `Add ${medicine.name} to cart`}
-                    >
-                      <span className="wis-catalog__icon">
-                        <i className={`bi ${iconForUnit(medicine.unit)}`}></i>
-                      </span>
-                      <span className="wis-catalog__name">{medicine.name}</span>
-                      <span className="wis-catalog__price">
-                        KES {Number(medicine.unit_price).toLocaleString()}
-                      </span>
-                      <span className={`wis-catalog__stock ${stockBadgeClass(medicine)}`}>
-                        {medicine.current_stock <= 0
-                          ? "Out of stock"
-                          : `${medicine.current_stock} ${medicine.unit}${medicine.current_stock !== 1 ? "s" : ""}`}
-                      </span>
-                    </button>
+                    <div className="wis-catalog__item" key={medicine.id}>
+                      <button
+                        type="button"
+                        className="wis-catalog__card"
+                        onClick={() => addToCart(medicine)}
+                        disabled={medicine.current_stock <= 0}
+                        title={medicine.current_stock <= 0 ? "Out of stock" : `Add ${medicine.name} to cart`}
+                      >
+                        <span className="wis-catalog__icon">
+                          <i className={`bi ${iconForUnit(medicine.unit)}`}></i>
+                        </span>
+                        <span className="wis-catalog__name">{medicine.name}</span>
+                        <span className="wis-catalog__price">
+                          KES {Number(medicine.unit_price).toLocaleString()}
+                        </span>
+                        <span className={`wis-catalog__stock ${stockBadgeClass(medicine)}`}>
+                          {medicine.current_stock <= 0
+                            ? "Out of stock"
+                            : `${medicine.current_stock} ${medicine.unit}${medicine.current_stock !== 1 ? "s" : ""}`}
+                        </span>
+                      </button>
+                      {canEditMedicine && (
+                        <button
+                          type="button"
+                          className="wis-catalog__edit"
+                          title="Edit medicine"
+                          onClick={() => setEditing(medicine)}
+                        >
+                          <i className="bi bi-pencil"></i>
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
@@ -952,6 +991,22 @@ export default function WalkInSale() {
           </form>
         </div>
       </div>
+
+      {editing && (
+        <MedicineEditModal
+          medicine={editing}
+          onClose={() => setEditing(null)}
+          onSaved={handleMedicineSaved}
+        />
+      )}
+
+      {adding && (
+        <MedicineAddModal
+          initialName=""
+          onClose={() => setAdding(false)}
+          onCreated={handleMedicineCreated}
+        />
+      )}
 
       {receipt && (
         <div className="modal-overlay">

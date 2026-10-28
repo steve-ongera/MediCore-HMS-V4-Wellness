@@ -1,0 +1,1156 @@
+/* ==========================================================================
+   HMIS — MOBILE & TABLET RESPONSIVE LAYER
+   Import AFTER main.css so these rules win:
+
+     import "./styles/main.css";
+     import "./styles/mobile.css";
+     import "./styles/device.css";
+
+   Breakpoints (keep in sync with src/utils/device.js):
+     >= 1600  wide monitor      (device.css .is-wide)
+     <= 1200  laptop
+     <= 960   tablet            sidebar becomes an off-canvas drawer
+     <= 768   large phone / small tablet portrait
+     <= 640   phone
+     <= 480   compact phone     (iPhone 12/13/14 = 390, Galaxy S22 = 360)
+     <= 400   small phone       (iPhone SE, Galaxy A-series)
+     <= 360   tiny phone        (Galaxy S22, Nokia, old Android)
+     <= 320   micro phone       (iPhone 5/SE1, feature-phone browsers)
+
+   Updated for the "Pharmacy" look in main.css (16px cards, pill badges,
+   outlined pagination, 3px tab underline). Breakpoints and layout behaviour
+   are unchanged; only sizing of the restyled components is tuned for phones.
+
+   Desktop layout is NOT changed. Everything below is either:
+     (a) a global fix (variables, scroll, overflow), or
+     (b) scoped to max-width media queries.
+   ========================================================================== */
+
+/* ==========================================================================
+   0. FIXES THAT APPLY EVERYWHERE
+   ========================================================================== */
+
+/* Several components in main.css (chat, announcements, comments, tooth chart,
+   flash notifications) use variables that were never defined. Define once. */
+:root {
+  --bg-primary: var(--surface);
+  --bg-secondary: var(--surface-sunken);
+  --bg-hover: var(--surface-hover);
+  --surface-color: var(--surface);
+  --border-color: var(--border-default);
+  --text-color: var(--text-primary);
+  --text-muted: var(--text-tertiary);
+  --radius: var(--radius-md);
+  --color-primary: var(--primary-600);
+  --space-9: 2.25rem;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  /* Minimum comfortable touch target (Apple HIG 44, Material 48) */
+  --tap-target: 44px;
+}
+
+/* Force light UI. main.css has partial dark-mode rules that switch on when a
+   phone is in dark mode, giving a half-dark / half-light broken screen. */
+:root {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  .message-bubble--theirs { background: var(--surface); }
+  .conversation-item:hover { background: var(--surface-hover); }
+  .chat-messages::-webkit-scrollbar-track { background: var(--surface-sunken); }
+
+  .notification-bell__dropdown { background: #ffffff; border-color: #e5e7eb; }
+  .notification-bell__header { background: #f9fafb; border-color: #e5e7eb; }
+  .notification-bell__header strong { color: #111827; }
+  .notification-bell__mark-all:hover { background: #eff6ff; }
+  .notification-bell__item { background: #ffffff; border-color: #f3f4f6; }
+  .notification-bell__item:hover { background: #f9fafb; }
+  .notification-bell__title { color: #111827; }
+  .notification-bell__message { color: #6b7280; }
+  .notification-bell__time { color: #9ca3af; }
+  .notification-bell__empty { background: #ffffff; color: #9ca3af; }
+  .notification-bell__empty .icon { color: #d1d5db; }
+  .notification-bell__dropdown::-webkit-scrollbar-track { background: #f3f4f6; }
+  .notification-bell__dropdown::-webkit-scrollbar-thumb { background: #d1d5db; }
+
+  .flash-notification { background: var(--surface); border-color: var(--border-default); }
+  .flash-notification--critical { background: var(--danger-soft); }
+  .flash-notification--high { background: var(--warning-soft); }
+  .flash-notification--normal { background: var(--primary-soft); }
+  .flash-notification--low { background: var(--surface-sunken); }
+}
+
+/* Never allow sideways scrolling of the whole page. `clip` (not `hidden`)
+   keeps the sticky navbar working. */
+html {
+  max-width: 100%;
+}
+
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.app-main,
+.app-content {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Wide media / embeds never push the layout */
+img, video, canvas, iframe, svg {
+  max-width: 100%;
+}
+
+img, video {
+  height: auto;
+}
+
+/* Long words / emails / IDs must wrap instead of stretching layouts */
+.page-title,
+.page-subtitle,
+.card-title,
+.modal-title,
+.patient-header__name,
+.info-item__value,
+.queue-card__name,
+.announcement-card__title,
+.announcement-card__body,
+.message-bubble__text,
+.toast__title,
+.toast__desc,
+.alert-message {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Removes the 300ms tap delay and the grey tap flash on phones */
+a, button, [role="button"], .btn, .tabs__item, .sidebar__link, .dropdown-item,
+.pagination__btn, .navbar__icon-btn, .navbar__toggle, label, summary {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Sidebar backdrop (used on tablet/phone only, hidden on desktop) */
+.sidebar-backdrop {
+  display: none;
+}
+
+/* Anchors / focused fields never hide under the sticky navbar */
+html {
+  scroll-padding-top: calc(var(--navbar-height) + var(--space-4));
+}
+
+/* Table scrollers: edge-fade hint that more content is off-screen */
+.table-scroll {
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+/* Fluid media in rich content */
+.announcement-card__image img,
+.image-card__image,
+.video-card__thumbnail img {
+  max-width: 100%;
+}
+
+/* ==========================================================================
+   1. LAPTOP  (<= 1200px)
+   ========================================================================== */
+
+@media (max-width: 1200px) {
+  .app-content {
+    padding: var(--space-5) var(--space-6) var(--space-12);
+  }
+
+  .navbar__search {
+    max-width: 320px;
+    margin: 0 var(--space-3);
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  }
+}
+
+/* ==========================================================================
+   2. TABLET  (<= 960px)  — sidebar becomes an off-canvas drawer
+   ========================================================================== */
+
+@media (max-width: 960px) {
+  /* Drawer */
+  .sidebar {
+    width: min(86vw, 320px);
+    z-index: 260;
+    padding-left: var(--safe-left);
+    box-shadow: none;
+    transform: translate3d(-100%, 0, 0);
+    visibility: hidden;
+    will-change: auto;
+    overscroll-behavior: contain;
+    transition: transform var(--duration-slow) var(--ease-standard),
+                visibility 0s linear var(--duration-slow);
+  }
+
+  .app-shell.is-sidebar-open .sidebar,
+  .app-shell.is-sidebar-open.is-sidebar-collapsed .sidebar {
+    transform: translate3d(0, 0, 0);
+    visibility: visible;
+    box-shadow: var(--shadow-xl);
+    will-change: transform;
+    transition: transform var(--duration-slow) var(--ease-standard),
+                visibility 0s;
+  }
+
+  /* Collapsed desktop state must never hide labels inside the drawer */
+  .app-shell.is-sidebar-collapsed .sidebar__brand-text,
+  .app-shell.is-sidebar-collapsed .sidebar__link-text {
+    display: initial;
+  }
+  .app-shell.is-sidebar-collapsed .sidebar__group-label,
+  .app-shell.is-sidebar-collapsed .sidebar__group-header {
+    display: flex;
+  }
+
+  .sidebar__scroll {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scroll-behavior: auto;               /* native fling, no JS smoothing */
+    padding-bottom: calc(var(--space-6) + var(--safe-bottom));
+    contain: content;
+  }
+
+  .sidebar__link {
+    min-height: var(--tap-target);
+  }
+
+  .sidebar__group-header {
+    min-height: 40px;
+  }
+
+  /* Backdrop behind the drawer */
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 250;
+    background: var(--surface-overlay);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity var(--duration-slow) var(--ease-standard),
+                visibility 0s linear var(--duration-slow);
+  }
+
+  .app-shell.is-sidebar-open .sidebar-backdrop {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity var(--duration-slow) var(--ease-standard),
+                visibility 0s;
+  }
+
+  /* Lock page scroll while the drawer is open */
+  body.sidebar-locked {
+    overflow: hidden;
+  }
+
+  .app-main,
+  .app-shell.is-sidebar-collapsed .app-main {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .navbar__breadcrumbs {
+    display: none;
+  }
+
+  /* Layout grids collapse earlier */
+  .grid-4-8,
+  .grid-8-4,
+  .dashboard-grid,
+  .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .grid-cols-3,
+  .grid-cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid-cols-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modal-xl { max-width: 94vw; }
+  .modal-lg { max-width: 94vw; }
+
+  /* Dropdowns never run off the right edge */
+  .dropdown-menu {
+    max-width: calc(100vw - var(--space-6));
+  }
+
+  /* Touch-sized controls on tablets too */
+  .btn-sm { min-height: 34px; }
+  .pagination__btn { min-width: 36px; height: 36px; }
+}
+
+/* ==========================================================================
+   3. LARGE PHONE / SMALL TABLET PORTRAIT  (<= 768px)
+   ========================================================================== */
+
+@media (max-width: 768px) {
+  .navbar__search { display: none; }
+
+  .table-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .field-row {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+
+  .help-footer__channels {
+    gap: var(--space-4);
+  }
+
+  .tooth-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
+   4. PHONE  (<= 640px)
+   ========================================================================== */
+
+@media (max-width: 640px) {
+
+  /* ---- 4.1 Scale the whole type + spacing system down via tokens ---- */
+  :root {
+    --navbar-height: 56px;
+
+    --fs-2xs: 0.6875rem;   /* 11px — never smaller, stays readable */
+    --fs-xs: 0.75rem;      /* 12px */
+    --fs-sm: 0.8125rem;    /* 13px */
+    --fs-base: 0.875rem;   /* 14px */
+    --fs-md: 0.9375rem;    /* 15px */
+    --fs-lg: 1rem;         /* 16px */
+    --fs-xl: 1.125rem;     /* 18px */
+    --fs-2xl: 1.3125rem;   /* 21px */
+    --fs-3xl: 1.5rem;      /* 24px */
+
+    --space-5: 1rem;
+    --space-6: 1.25rem;
+    --space-8: 1.5rem;
+    --space-10: 2rem;
+    --space-12: 2.25rem;
+    --space-16: 3rem;
+  }
+
+  body {
+    font-size: var(--fs-base);
+  }
+
+  /* ---- 4.2 App shell ---- */
+  .app-content {
+    padding: var(--space-4) max(var(--space-3), var(--safe-left)) calc(var(--space-12) + var(--safe-bottom))
+             max(var(--space-3), var(--safe-right));
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  /* Header action buttons: compact, natural width, right-aligned, wrap. */
+  .page-header__actions {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .page-header__actions .btn,
+  .page-header__actions .dropdown {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 100%;
+  }
+
+  .page-header__actions .btn {
+    height: 38px;
+    padding: 0 var(--space-3);
+    font-size: var(--fs-xs);
+    gap: var(--space-1);
+  }
+
+  .page-header__actions .btn i {
+    font-size: 0.9em;
+    margin: 0;
+  }
+
+  .page-header__actions .dropdown .btn {
+    width: auto;
+  }
+
+  .page-section { margin-bottom: var(--space-5); }
+
+  .page-section__header {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  /* ---- 4.3 Navbar ---- */
+  .navbar {
+    padding: 0 max(var(--space-3), var(--safe-right)) 0 max(var(--space-3), var(--safe-left));
+    gap: var(--space-2);
+  }
+
+  .navbar__left {
+    gap: var(--space-2);
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .navbar__right {
+    gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+
+  .navbar__divider,
+  .navbar__breadcrumbs,
+  .navbar__user-meta {
+    display: none;
+  }
+
+  .navbar__toggle,
+  .navbar__icon-btn {
+    width: var(--tap-target);
+    height: var(--tap-target);
+    flex-shrink: 0;
+  }
+
+  .navbar__user {
+    padding: 2px;
+    min-height: var(--tap-target);
+  }
+
+  .navbar__branch-switcher {
+    max-width: 150px;
+    min-width: 0;
+    height: 36px;
+    flex: 0 1 auto;
+  }
+
+  .navbar__branch-select {
+    min-width: 0;
+    width: 100%;
+    max-width: 130px;
+    text-overflow: ellipsis;
+    font-size: 16px; /* prevents iOS auto-zoom on focus */
+  }
+
+  .navbar__branch-badge {
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---- 4.4 Notification bell: fixed full-width sheet under the navbar ---- */
+  .notification-bell {
+    position: static;
+  }
+
+  .notification-bell__btn {
+    min-width: var(--tap-target);
+    min-height: var(--tap-target);
+  }
+
+  .notification-bell__dropdown {
+    position: fixed;
+    top: calc(var(--navbar-height) + var(--safe-top) + 4px);
+    left: var(--space-2);
+    right: var(--space-2);
+    width: auto;
+    max-height: calc(100vh - var(--navbar-height) - var(--space-6));
+    z-index: 1000;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  @supports (height: 100dvh) {
+    .notification-bell__dropdown {
+      max-height: calc(100dvh - var(--navbar-height) - var(--space-6));
+    }
+  }
+
+  .notification-bell__item { padding: var(--space-3); }
+
+  /* ---- 4.5 Generic dropdown menus ---- */
+  .dropdown-menu {
+    max-width: calc(100vw - var(--space-6));
+    min-width: 180px;
+    max-height: 70vh;
+    overflow-y: auto;
+  }
+
+  .dropdown-item {
+    min-height: 44px;
+  }
+
+  /* ---- 4.6 Cards ---- */
+  .card-header { padding: var(--space-4) var(--space-4) 0; flex-wrap: wrap; gap: var(--space-2); }
+  .card-body { padding: var(--space-4); }
+  .card-footer { padding: var(--space-3) var(--space-4); flex-wrap: wrap; gap: var(--space-2); }
+
+  .chart-card { padding: var(--space-4); }
+  .chart-card__header {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+  }
+  .chart-legend { flex-wrap: wrap; gap: var(--space-3); }
+
+  /* ---- 4.7 Stat cards: 2 per row, compact ---- */
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+
+  .stat-card {
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .stat-card__label {
+    font-size: var(--fs-2xs);
+    line-height: 1.25;
+  }
+
+  .stat-card__icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .stat-card__value {
+    font-size: var(--fs-xl);
+    overflow-wrap: anywhere;
+  }
+
+  /* ---- 4.8 Grids ---- */
+  .grid-cols-2,
+  .grid-cols-3,
+  .grid-cols-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .field-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+
+  .vitals-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .queue-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .queue-column {
+    max-height: none;
+  }
+
+  .queue-column__list {
+    max-height: 60vh;
+  }
+
+  .tooth-btn {
+    min-width: 40px;
+    padding: var(--space-1);
+  }
+
+  .video-grid { grid-template-columns: minmax(0, 1fr); }
+  .image-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  /* ---- 4.9 Forms: bigger touch targets, no iOS zoom ---- */
+  .input,
+  .select,
+  .textarea,
+  .search-bar__input {
+    font-size: 16px;   /* iOS Safari zooms the page if input text < 16px */
+    height: 46px;
+  }
+
+  .textarea {
+    height: auto;
+    min-height: 100px;
+  }
+
+  .field { margin-bottom: var(--space-4); }
+
+  .field-label { font-size: var(--fs-sm); }
+
+  .checkbox,
+  .radio {
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
+    min-height: 22px;
+  }
+
+  .checkbox-row,
+  .radio-row {
+    min-height: 44px;
+    gap: var(--space-3);
+  }
+
+  .switch { width: 46px; height: 26px; }
+  .switch-track::before { width: 20px; height: 20px; }
+  .switch input:checked + .switch-track::before { transform: translateX(20px); }
+
+  fieldset { padding: var(--space-4); min-width: 0; }
+
+  .form-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .form-actions .btn { width: 100%; }
+  .form-actions.is-split { justify-content: stretch; }
+
+  .input-group { flex-wrap: nowrap; }
+
+  .search-bar { min-width: 0; width: 100%; }
+
+  /* ---- 4.10 Buttons ---- */
+  .btn {
+    height: 44px;
+    padding: 0 var(--space-4);
+  }
+
+  .btn-sm {
+    height: 38px;
+    padding: 0 var(--space-3);
+  }
+
+  .btn-lg { height: 50px; }
+
+  .btn-icon { width: 44px; }
+  .btn-icon.btn-sm { width: 38px; }
+
+  .btn-icon-only {
+    width: 44px;
+    height: 44px;
+  }
+
+  .btn-group { max-width: 100%; overflow-x: auto; }
+
+  .pagination__btn { min-width: 38px; height: 38px; }
+
+  /* Pharmacy-look pills / icons scale down on phones */
+  .badge { height: 24px; padding: 0 10px; font-size: var(--fs-2xs); }
+  .stat-card__icon { border-radius: var(--radius-md); }
+  .page-eyebrow { font-size: var(--fs-2xs); padding: 2px 8px; }
+  .tabs__item.is-active::after { left: var(--space-3); right: var(--space-3); }
+
+  /* ---- 4.11 Tables ----
+     Default: table scrolls sideways INSIDE its card (page never scrolls
+     sideways). Add `data-table--stack` for card-style rows. */
+  .table-wrap { border-radius: var(--radius-md); }
+
+  .table-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .table-toolbar__filters {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .table-toolbar__filters > * { flex: 1 1 140px; min-width: 0; }
+  .table-toolbar .select,
+  .table-toolbar .input { width: 100%; }
+
+  .table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+
+  .data-table { font-size: var(--fs-xs); }
+  .data-table:not(.data-table--stack):not(.data-table--fit) { min-width: 620px; }
+
+  .data-table thead th,
+  .data-table tbody td {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .table-footer {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: var(--space-3);
+  }
+
+  .pagination {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  /* Stacked / card-style table rows.
+     Usage:  <table class="data-table data-table--stack">
+             <td data-label="Patient">…</td>                              */
+  .data-table--stack,
+  .data-table--stack tbody,
+  .data-table--stack tr,
+  .data-table--stack td {
+    display: block;
+    width: 100%;
+  }
+
+  .data-table--stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .data-table--stack tbody tr {
+    padding: var(--space-3);
+    border-bottom: 8px solid var(--surface-sunken);
+  }
+
+  .data-table--stack tbody tr:last-child { border-bottom: none; }
+
+  .data-table--stack tbody td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2) 0;
+    border-bottom: 1px dashed var(--border-subtle);
+    text-align: right;
+  }
+
+  .data-table--stack tbody td:last-child { border-bottom: none; }
+
+  .data-table--stack tbody td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    font-size: var(--fs-2xs);
+    font-weight: var(--fw-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-tertiary);
+    text-align: left;
+  }
+
+  .data-table--stack .cell-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  /* ---- 4.12 Tabs ---- */
+  .tabs {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scroll-behavior: smooth;
+  }
+
+  .tabs__item {
+    padding: var(--space-3);
+    min-height: var(--tap-target);
+    scroll-snap-align: start;
+  }
+
+  .tabs-pill { max-width: 100%; }
+
+  /* ---- 4.13 Modals become bottom sheets ---- */
+  .modal-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .modal,
+  .modal-sm,
+  .modal-lg,
+  .modal-xl {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92vh;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    animation: sheet-up var(--duration-slow) var(--ease-standard);
+  }
+
+  @supports (height: 100dvh) {
+    .modal,
+    .modal-sm,
+    .modal-lg,
+    .modal-xl { max-height: 92dvh; }
+  }
+
+  .modal-header { padding: var(--space-4); }
+
+  .modal-body {
+    padding: var(--space-4);
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .modal-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--safe-bottom));
+    gap: var(--space-2);
+  }
+
+  .modal-footer .btn { width: 100%; }
+
+  .modal-close { width: var(--tap-target); height: var(--tap-target); }
+
+  /* ---- 4.14 Toasts + flash notifications ---- */
+  .toast-stack {
+    top: calc(var(--space-3) + var(--safe-top));
+    left: var(--space-3);
+    right: var(--space-3);
+    width: auto;
+  }
+
+  .flash-notifications {
+    top: calc(var(--space-2) + var(--safe-top));
+  }
+
+  /* ---- 4.15 Patient profile / clinical ---- */
+  .patient-header {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: var(--space-4);
+    gap: var(--space-3);
+  }
+
+  .patient-header__meta { min-width: 0; width: 100%; }
+
+  .patient-header__actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .patient-header__actions .btn { flex: 1 1 calc(50% - var(--space-2)); }
+
+  .rx-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+
+  .vital-tile__value { font-size: var(--fs-md); }
+
+  .diagnosis-chip { flex-wrap: wrap; }
+
+  /* ---- 4.16 Chat / messages ---- */
+  .chat-messages {
+    height: calc(100vh - 300px) !important;
+    min-height: 260px;
+  }
+
+  @supports (height: 100dvh) {
+    .chat-messages { height: calc(100dvh - 300px) !important; }
+  }
+
+  .message-bubble { max-width: 88%; }
+
+  .conversation-item { padding: var(--space-3); min-height: 60px; }
+
+  /* ---- 4.17 Announcements / comments / FAQ ---- */
+  .announcement-card__header { flex-direction: column; align-items: flex-start; }
+
+  .announcement-card__image img { max-height: 220px; width: 100%; object-fit: cover; }
+
+  .comment-item { padding: var(--space-2); }
+
+  .faq-item__trigger { padding: var(--space-3) var(--space-4); min-height: var(--tap-target); }
+  .faq-item__answer-content { padding: 0 var(--space-4) var(--space-3); }
+  .faq-item__badge { display: none; }
+
+  .help-footer__channels {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-3);
+  }
+
+  /* ---- 4.18 Auth ---- */
+  .auth-layout__panel {
+    padding: var(--space-4);
+    align-items: flex-start;
+    padding-top: calc(var(--space-8) + var(--safe-top));
+  }
+
+  .auth-card { max-width: 100%; }
+  .auth-card__header { margin-bottom: var(--space-5); }
+
+  .auth-layout-simple {
+    padding: var(--space-3);
+    align-items: flex-start;
+    padding-top: calc(var(--space-6) + var(--safe-top));
+  }
+
+  .auth-layout-simple__panel {
+    padding: var(--space-5);
+    max-width: 100%;
+    box-shadow: var(--shadow-md);
+  }
+
+  /* ---- 4.19 Receipt ---- */
+  .receipt {
+    width: 100%;
+    max-width: 320px;
+    padding: var(--space-4);
+  }
+
+  /* ---- 4.20 Empty / loading ---- */
+  .empty-state { padding: var(--space-8) var(--space-4); }
+  .loading-screen { min-height: 30vh; }
+  .loading-overlay__box { padding: var(--space-4) var(--space-5); }
+
+  /* ---- 4.21 Inventory ---- */
+  .stock-meter { width: 56px; }
+
+  /* ---- 4.22 Tooltips don't work on touch ---- */
+  .tooltip__bubble { display: none; }
+
+  /* ---- 4.23 Resume-fullscreen banner clears the notch ---- */
+  .fullscreen-resume-banner {
+    padding-top: calc(8px + var(--safe-top));
+  }
+}
+
+@keyframes sheet-up {
+  from { opacity: 0.6; transform: translate3d(0, 40px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* ==========================================================================
+   5. COMPACT PHONES  (<= 480px)  — iPhone 12/13/14, Galaxy S22, Pixel
+   ========================================================================== */
+
+@media (max-width: 480px) {
+  .navbar__branch-switcher { max-width: 130px; }
+  .navbar__branch-select { max-width: 110px; }
+
+  .info-grid { gap: var(--space-2); }
+
+  .pagination__btn { min-width: 36px; }
+
+  .toast-stack { left: var(--space-2); right: var(--space-2); }
+
+  .page-title { font-size: var(--fs-xl); }
+
+  /* Long button labels shrink instead of overflowing */
+  .btn { min-width: 0; }
+}
+
+/* ==========================================================================
+   6. SMALL PHONES (<= 400px)
+   ========================================================================== */
+
+@media (max-width: 400px) {
+  .stat-grid { grid-template-columns: minmax(0, 1fr); }
+
+  .info-grid,
+  .vitals-grid { grid-template-columns: minmax(0, 1fr); }
+
+  .navbar__branch-switcher,
+  .navbar__branch-badge { max-width: 110px; }
+
+  .navbar__branch-select { max-width: 90px; }
+
+  .page-header__actions .btn {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .patient-header__actions .btn {
+    flex: 1 1 100%;
+  }
+
+  .image-grid { grid-template-columns: minmax(0, 1fr); }
+
+  .pagination__btn { min-width: 34px; height: 36px; }
+
+  .modal-header,
+  .modal-body { padding: var(--space-3); }
+
+  .card-body,
+  .card-header { padding-left: var(--space-3); padding-right: var(--space-3); }
+
+  .auth-layout-simple__panel { padding: var(--space-4); }
+}
+
+/* ==========================================================================
+   7. TINY PHONES (<= 360px) — Galaxy S22 in small mode, Nokia, old Android
+   ========================================================================== */
+
+@media (max-width: 360px) {
+  :root {
+    --fs-base: 0.84375rem;  /* 13.5px */
+    --fs-2xl: 1.1875rem;    /* 19px */
+    --fs-3xl: 1.3125rem;    /* 21px */
+    --space-4: 0.875rem;
+    --space-3: 0.625rem;
+  }
+
+  .app-content {
+    padding-left: max(var(--space-2), var(--safe-left));
+    padding-right: max(var(--space-2), var(--safe-right));
+  }
+
+  .navbar { gap: 2px; }
+  .navbar__branch-switcher,
+  .navbar__branch-badge { max-width: 92px; }
+  .navbar__branch-select { max-width: 72px; }
+
+  .navbar__toggle,
+  .navbar__icon-btn { width: 40px; }
+
+  .page-header__actions {
+    justify-content: stretch;
+  }
+
+  .page-header__actions .btn {
+    flex: 1 1 calc(50% - var(--space-2));
+    justify-content: center;
+  }
+
+  .tabs__item { padding: var(--space-3) var(--space-2); font-size: var(--fs-xs); }
+
+  .badge { font-size: 10px; padding: 0 6px; }
+
+  .stat-card__value { font-size: var(--fs-lg); }
+
+  .sidebar { width: min(92vw, 300px); }
+
+  .toast { padding: var(--space-2) var(--space-3); }
+
+  .pagination { gap: 2px; }
+  .pagination__btn { min-width: 32px; padding: 0 var(--space-1); }
+}
+
+/* ==========================================================================
+   8. MICRO PHONES (<= 320px) — iPhone 5/SE1, feature-phone browsers
+   ========================================================================== */
+
+@media (max-width: 320px) {
+  :root {
+    --fs-base: 0.8125rem;   /* 13px */
+    --fs-xl: 1rem;
+    --fs-2xl: 1.0625rem;
+    --fs-3xl: 1.1875rem;
+  }
+
+  /* Only the essentials stay in the navbar */
+  .navbar__branch-switcher,
+  .navbar__branch-badge { display: none; }
+
+  .navbar__icon-btn,
+  .navbar__toggle { width: 38px; height: 38px; }
+
+  .data-table:not(.data-table--stack):not(.data-table--fit) { min-width: 520px; }
+
+  .modal,
+  .modal-sm,
+  .modal-lg,
+  .modal-xl { max-height: 96vh; }
+
+  .btn { padding: 0 var(--space-3); font-size: var(--fs-xs); }
+
+  .auth-layout-simple,
+  .auth-layout__panel { padding-left: var(--space-2); padding-right: var(--space-2); }
+}
+
+/* ==========================================================================
+   9. LANDSCAPE PHONES (short viewport)
+   ========================================================================== */
+
+@media (max-height: 480px) and (orientation: landscape) {
+  .modal,
+  .modal-sm,
+  .modal-lg,
+  .modal-xl {
+    max-height: 100vh;
+    border-radius: var(--radius-md);
+  }
+
+  .modal-overlay { align-items: center; padding: var(--space-2); }
+
+  .chat-messages { height: 55vh !important; min-height: 160px; }
+
+  .sidebar__link { min-height: 40px; }
+
+  .loading-screen { min-height: 50vh; }
+}
+
+/* Notched phones in landscape: keep content clear of the notch */
+@media (orientation: landscape) {
+  .app-content {
+    padding-left: max(var(--space-4), var(--safe-left));
+    padding-right: max(var(--space-4), var(--safe-right));
+  }
+}
+
+/* ==========================================================================
+   10. TOUCH / NO-HOVER DEVICES — remove hover-only effects that "stick"
+   ========================================================================== */
+
+@media (hover: none) {
+  .card-interactive:hover,
+  .announcement-card:hover,
+  .video-card:hover,
+  .flash-notification:hover {
+    transform: none;
+  }
+
+  .video-card:hover .video-card__thumbnail img { transform: none; }
+
+  .tooltip:hover .tooltip__bubble { opacity: 0; visibility: hidden; }
+}
+
+/* ==========================================================================
+   11. USER PREFERS REDUCED MOTION — calmer drawer + sheet
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar-backdrop,
+  .modal,
+  .modal-overlay {
+    transition-duration: 0.001ms !important;
+    animation-duration: 0.001ms !important;
+  }
+
+  .table-scroll,
+  .tabs {
+    scroll-behavior: auto;
+  }
+}

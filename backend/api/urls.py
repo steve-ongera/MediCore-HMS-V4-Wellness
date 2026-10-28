@@ -85,7 +85,8 @@ router.register(r"pharmacy-dispenses", views.PharmacyDispenseViewSet, basename="
 # OTC Pharmacy POS
 # =============================================================================
 router.register(r"otc-sales", views.OTCSaleViewSet, basename="otc-sale")
-
+router.register(r"bill-adjustments", views.BillAdjustmentApprovalViewSet, basename="bill-adjustment")
+router.register(r"previous-consultations", views.PreviousConsultationRecordViewSet, basename="previous-consultation")
 # =============================================================================
 # Audit
 # =============================================================================

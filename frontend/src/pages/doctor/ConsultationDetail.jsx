@@ -15,8 +15,8 @@ import medicoreLogo from "../../assets/logo.png";
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
-  addressLine1: "P.O BOX 00000-80100, MOMBASA", // <-- your P.O. Box + address
-  addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke", // <-- phone + email
+  addressLine1: "P.O BOX 80700, MOMBASA", // <-- your P.O. Box + address
+  addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com", // <-- phone + email
   motto: "YOUR HEALTH, OUR PRIORITY", // <-- motto ("" to hide)
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)", // ("" to hide)

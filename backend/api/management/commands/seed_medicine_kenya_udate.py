@@ -11,8 +11,8 @@ Branch handling (no flags needed):
 Optional overrides: --branch-id <PK> [<PK> ...], --all-branches, --file <path>,
 --force-cascade, --no-input, --seed <int>.
 
-Excel format (sheet "Inventory", header row must contain these names):
-    Medicine | Quantity | Unit Price (KES)
+Excel format (sheet "Inventory", else the first sheet; header row must contain):
+    Name (or Medicine) | Quantity | Price (KES) (or Unit Price (KES))
 
 Rules applied:
   * Blank quantity  -> 1
@@ -144,15 +144,17 @@ class Command(BaseCommand):
         header_row, cols = None, {}
         for r in range(1, min(ws.max_row, 30) + 1):
             labels = {str(c.value).strip().lower(): c.column for c in ws[r] if c.value is not None}
-            if "medicine" in labels:
+            name_col = next((labels[k] for k in ("medicine", "name", "medicine name") if k in labels), None)
+            if name_col:
                 header_row = r
-                cols["name"] = labels["medicine"]
+                cols["name"] = name_col
                 cols["qty"] = labels.get("quantity") or labels.get("qty")
-                cols["price"] = next((col for lbl, col in labels.items() if lbl.startswith("unit price")
-                                      or lbl in ("price", "amount")), None)
+                cols["price"] = next((col for lbl, col in labels.items() if lbl.startswith(("unit price", "price"))
+                                      or lbl == "amount"), None)
                 break
         if header_row is None or cols["qty"] is None or cols["price"] is None:
-            raise CommandError("Could not find the header columns 'Medicine', 'Quantity' and 'Unit Price (KES)'.")
+            raise CommandError("Could not find the header columns 'Name' (or 'Medicine'), 'Quantity' and "
+                               "'Price (KES)' (or 'Unit Price (KES)').")
 
         rows = []
         for r in range(header_row + 1, ws.max_row + 1):

@@ -1,5 +1,5 @@
 // src/pages/doctor/Consultation.jsx
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { toast } from "../../context/ToastContext";
 import jsPDF from "jspdf";
@@ -15,7 +15,7 @@ import {
   resumeConsultation,
   completeConsultation,
   getPatientSummary,
-  createPrescription,
+  getPatientBilling,
   createLabOrder,
   createRadiologyOrder,
   getRadiologyTestCatalog,
@@ -24,11 +24,11 @@ import {
 import LoadingSpinner from "../../components/LoadingSpinner";
 import Modal from "../../components/Modal";
 import StatusBadge from "../../components/StatusBadge";
-import MedicineSearch from "../../components/MedicineSearch";
+import PrescriptionModal from "../../components/PrescriptionModal";
 import LabTestSearch from "../../components/LabTestSearch";
 import DiagnosisSearch from "../../components/DiagnosisSearch";
 import PatientConsultationHistory from "../../components/PatientConsultationHistory";
-import { formatDate, formatDateTime, initials } from "../../utils/formatters";
+import { formatCurrency, formatDate, formatDateTime, initials } from "../../utils/formatters";
 
 const TABS = [
   { key: "notes", label: "Clinical Notes", icon: "bi-file-text" },
@@ -45,15 +45,6 @@ const EMPTY_FORM = {
   physical_examination: "",
   treatment_plan: "",
   clinical_notes: "",
-};
-
-const EMPTY_RX = {
-  medicine: "",
-  dosage: "",
-  frequency: "",
-  duration: "",
-  quantity: "",
-  instructions: "",
 };
 
 const MAX_FOLLOW_UP_DAYS = 14;
@@ -161,6 +152,139 @@ const renderLetterhead = (doc, logoImg, pageWidth, margin, documentTitle) => {
   return 28;
 };
 
+// ---------------------------------------------------------------------------
+// BulletTextarea
+// A textarea that works like a bullet list:
+//   • starts with "• " when you click into an empty field
+//   • Enter adds a new "• " line (Enter on an empty bullet ends the list)
+//   • Backspace on an empty bullet removes it
+//   • pasting several lines turns each line into a bullet
+// The value stays plain text ("• item\n• item"), so saving, drafts and
+// history all keep working with no backend changes. It uses the browser's
+// `inputType` so it also works with phone keyboards.
+// ---------------------------------------------------------------------------
+const BULLET_CHAR = "•";
+const BULLET = `${BULLET_CHAR} `;
+
+function BulletTextarea({ id, name, value, onChange, rows = 3, placeholder }) {
+  const ref = useRef(null);
+  const pendingCaret = useRef(null);
+
+  // Put the caret where we want it after React re-renders the new value
+  useLayoutEffect(() => {
+    if (pendingCaret.current !== null && ref.current) {
+      const pos = pendingCaret.current;
+      pendingCaret.current = null;
+      ref.current.setSelectionRange(pos, pos);
+    }
+  });
+
+  const emit = (nextValue, caret) => {
+    pendingCaret.current = caret;
+    onChange({ target: { name, value: nextValue } });
+  };
+
+  const handleFocus = () => {
+    if (!value || !value.trim()) emit(BULLET, BULLET.length);
+  };
+
+  // Tidy up on leaving the field: drop empty bullet lines; empty field -> ""
+  const handleBlur = () => {
+    const cleaned = (value || "")
+      .split("\n")
+      .filter((line) => line.trim() !== BULLET_CHAR)
+      .join("\n")
+      .replace(/\s+$/, "");
+    if (cleaned !== value) {
+      pendingCaret.current = null;
+      onChange({ target: { name, value: cleaned } });
+    }
+  };
+
+  const handleChange = (e) => {
+    const next = e.target.value;
+    const caret = e.target.selectionStart;
+    const type = e.nativeEvent?.inputType;
+
+    // Enter pressed: the browser has just inserted "\n" before the caret
+    if (type === "insertLineBreak" || type === "insertParagraph") {
+      const before = next.slice(0, caret);
+      const after = next.slice(caret);
+      const prevLineStart = before.slice(0, -1).lastIndexOf("\n") + 1;
+      const prevLine = before.slice(prevLineStart, -1);
+
+      if (prevLine.trim() === BULLET_CHAR) {
+        // Enter on an empty bullet -> end the list (remove that bullet line)
+        emit(before.slice(0, prevLineStart) + after, prevLineStart);
+      } else {
+        emit(before + BULLET + after, caret + BULLET.length);
+      }
+      return;
+    }
+
+    // Backspace removed the space after a lone bullet -> remove the bullet line
+    if (type === "deleteContentBackward") {
+      const lineStart = next.lastIndexOf("\n", caret - 1) + 1;
+      const lineEndIdx = next.indexOf("\n", caret);
+      const lineEnd = lineEndIdx === -1 ? next.length : lineEndIdx;
+
+      if (next.slice(lineStart, lineEnd) === BULLET_CHAR) {
+        const cutFrom = lineStart > 0 ? lineStart - 1 : 0;
+        let out = next.slice(0, cutFrom) + next.slice(lineEnd);
+        if (lineStart === 0 && out.startsWith("\n")) out = out.slice(1);
+        emit(out, cutFrom);
+        return;
+      }
+    }
+
+    onChange(e);
+  };
+
+  // Pasting several lines onto an empty/bullet-only line -> one bullet per line
+  const handlePaste = (e) => {
+    const text = e.clipboardData?.getData("text") || "";
+    if (!text.includes("\n")) return; // single line: let the browser handle it
+
+    const el = e.target;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const prefix = before.slice(lineStart).trim();
+
+    if (prefix !== "" && prefix !== BULLET_CHAR) return; // mid-sentence: normal paste
+
+    const lines = text
+      .replace(/\r/g, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => BULLET + l.replace(/^[-*\u2022]\s*/, ""));
+
+    if (lines.length === 0) return;
+    e.preventDefault();
+    const inserted = lines.join("\n");
+    emit(before.slice(0, lineStart) + inserted + after, lineStart + inserted.length);
+  };
+
+  return (
+    <textarea
+      ref={ref}
+      id={id}
+      name={name}
+      className="textarea"
+      rows={rows}
+      placeholder={placeholder}
+      value={value}
+      onChange={handleChange}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+      onPaste={handlePaste}
+    />
+  );
+}
+
 export default function Consultation() {
   const { visitId } = useParams();
   const navigate = useNavigate();
@@ -173,6 +297,10 @@ export default function Consultation() {
   const [submitting, setSubmitting] = useState(false);
   const [activeTab, setActiveTab] = useState("notes");
 
+  // Patient billing (sidebar card under Vitals)
+  const [billing, setBilling] = useState([]);
+  const [billingScope, setBillingScope] = useState("all"); // "all" | "visit"
+
   const [form, setForm] = useState(EMPTY_FORM);
   const [savedForm, setSavedForm] = useState(EMPTY_FORM);
   const isDirty = JSON.stringify(form) !== JSON.stringify(savedForm);
@@ -181,10 +309,8 @@ export default function Consultation() {
   const [selectedDiagnosis, setSelectedDiagnosis] = useState(null);
   const [diagKey, setDiagKey] = useState(0); // bump to clear the diagnosis picker
 
-  const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
-  const [prescriptionForm, setPrescriptionForm] = useState(EMPTY_RX);
-  const [medKey, setMedKey] = useState(0);
-  const [rxError, setRxError] = useState("");
+  // Create / edit prescription (shared PrescriptionModal). prescription=null means "new".
+  const [rxModal, setRxModal] = useState({ open: false, prescription: null });
 
   const [showProcedureModal, setShowProcedureModal] = useState(false);
   const [procedureForm, setProcedureForm] = useState({ description: "", amount: "" });
@@ -207,6 +333,41 @@ export default function Consultation() {
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [needsFollowUp, setNeedsFollowUp] = useState(false);
   const [followUpDays, setFollowUpDays] = useState(3);
+
+  // ---- Scrollable tabs: soft fade at whichever edge has more tabs hidden ----
+  const tabsRef = useRef(null);
+  const [tabFade, setTabFade] = useState({ left: false, right: false });
+
+  const updateTabFade = useCallback(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    setTabFade((prev) => {
+      const next = { left: el.scrollLeft > 4, right: el.scrollLeft < max - 4 };
+      return prev.left === next.left && prev.right === next.right ? prev : next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = tabsRef.current;
+    if (!el) return undefined;
+    updateTabFade();
+    el.addEventListener("scroll", updateTabFade, { passive: true });
+    window.addEventListener("resize", updateTabFade);
+    return () => {
+      el.removeEventListener("scroll", updateTabFade);
+      window.removeEventListener("resize", updateTabFade);
+    };
+  }, [updateTabFade, loading]);
+
+  // Slide the active tab to the middle of the strip when it changes
+  useEffect(() => {
+    const strip = tabsRef.current;
+    const active = strip?.querySelector(".ed-tab.is-active");
+    if (!strip || !active) return;
+    const left = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+  }, [activeTab, loading]);
 
   useEffect(() => {
     if (loadedVisitRef.current === visitId) return;
@@ -247,6 +408,17 @@ export default function Consultation() {
 
   const clearDraft = () => {
     localStorage.removeItem(draftKeyFor(visitId));
+  };
+
+  // Loads every charge on the patient's account. Has its own try/catch so a
+  // billing failure never kicks the doctor out of the consultation.
+  const loadBilling = async (pid) => {
+    try {
+      const data = await getPatientBilling(pid);
+      setBilling(data.invoices || []);
+    } catch (err) {
+      toast.error(err.message || "Failed to load billing");
+    }
   };
 
   const loadConsultation = async () => {
@@ -293,6 +465,7 @@ export default function Consultation() {
 
       const summary = await getPatientSummary(visit.patient);
       setPatientSummary(summary);
+      loadBilling(visit.patient);
     } catch (err) {
       toast.error(err.message || "Failed to load consultation");
       navigate("/doctor");
@@ -430,44 +603,9 @@ export default function Consultation() {
     }
   };
 
-  const resetPrescriptionForm = () => {
-    setPrescriptionForm(EMPTY_RX);
-    setRxError("");
-    setMedKey((k) => k + 1);
-  };
-
-  const closePrescriptionModal = () => {
-    setShowPrescriptionModal(false);
-    resetPrescriptionForm();
-  };
-
-  const createPrescriptionForPatient = async () => {
-    if (!prescriptionForm.medicine) {
-      setRxError("Select a medicine from the list");
-      toast.error("Please select a medicine from the list");
-      return;
-    }
-    if (!prescriptionForm.dosage) {
-      toast.error("Please fill in all required fields");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await createPrescription({
-        consultation: consultation.id,
-        ...prescriptionForm,
-        quantity: parseInt(prescriptionForm.quantity) || 1,
-      });
-      toast.success("Prescription created");
-      setShowPrescriptionModal(false);
-      resetPrescriptionForm();
-      loadConsultation();
-    } catch (err) {
-      toast.error(err.message || "Failed to create prescription");
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const openNewPrescription = () => setRxModal({ open: true, prescription: null });
+  const openEditPrescription = (rx) => setRxModal({ open: true, prescription: rx });
+  const closePrescriptionModal = () => setRxModal({ open: false, prescription: null });
 
   const addProcedureToConsultation = async () => {
     if (!procedureForm.description || !procedureForm.amount) {
@@ -758,6 +896,21 @@ export default function Consultation() {
   const followUpDaysValid =
     Number.isInteger(followUpDaysNum) && followUpDaysNum >= 1 && followUpDaysNum <= MAX_FOLLOW_UP_DAYS;
 
+  // Billing figures for the sidebar card (respects the All / This visit toggle)
+  const shownBills =
+    billingScope === "visit"
+      ? billing.filter((b) => String(b.visit) === String(visitId))
+      : billing;
+  const billTotal = shownBills.reduce((s, b) => s + Number(b.amount || 0), 0);
+  const billPaid = shownBills.reduce((s, b) => s + Number(b.amount_paid || 0), 0);
+  const billOutstanding = billTotal - billPaid;
+
+  // Total of everything prescribed (estimate: unit price x quantity), billed or not.
+  const prescribedTotal = (consultation?.prescriptions || []).reduce(
+    (sum, rx) => sum + Number(rx.total_amount || 0),
+    0
+  );
+
   // Tab count map so the ED-style pill renders uniformly.
   const tabCounts = {
     notes: 0,
@@ -780,12 +933,33 @@ export default function Consultation() {
         .ed-side { grid-column: span 4; display: flex; flex-direction: column; gap: var(--space-4, 1rem); min-width: 0; }
         .ed-main { grid-column: span 8; min-width: 0; }
         .ed-tabs {
+          position: relative;
           display: flex;
           gap: 2px;
           overflow-x: auto;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
           border-bottom: 1px solid var(--border, #e5e7eb);
           padding: 0 var(--space-3, 0.75rem);
         }
+        .ed-tabs::-webkit-scrollbar { display: none; }
+
+        /* Soft fade where more tabs are hidden, so the tabs melt into the
+           edge of the card instead of being cut off. Toggled by scroll
+           position, so the left fade appears only once you scroll. */
+        .ed-tabs.fade-right {
+          -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent 100%);
+                  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent 100%);
+        }
+        .ed-tabs.fade-left {
+          -webkit-mask-image: linear-gradient(to right, transparent 0, #000 44px);
+                  mask-image: linear-gradient(to right, transparent 0, #000 44px);
+        }
+        .ed-tabs.fade-left.fade-right {
+          -webkit-mask-image: linear-gradient(to right, transparent 0, #000 44px, #000 calc(100% - 44px), transparent 100%);
+                  mask-image: linear-gradient(to right, transparent 0, #000 44px, #000 calc(100% - 44px), transparent 100%);
+        }
+
         .ed-tab {
           display: inline-flex;
           align-items: center;
@@ -800,6 +974,7 @@ export default function Consultation() {
           font-weight: 500;
           white-space: nowrap;
           cursor: pointer;
+          flex: 0 0 auto;
         }
         .ed-tab:hover { color: var(--text, #111827); }
         .ed-tab.is-active {
@@ -830,6 +1005,10 @@ export default function Consultation() {
         .ed-row__label { color: var(--text-muted, #6b7280); }
         .ed-row__value { font-weight: 600; text-align: right; }
         .ed-scroll { max-height: 360px; overflow-y: auto; }
+        .ed-bill { padding: 10px 0; border-bottom: 1px solid var(--border, #e5e7eb); font-size: 0.8125rem; }
+        .ed-bill:last-child { border-bottom: none; }
+        .ed-bill__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .ed-bill__sub { color: var(--text-muted, #6b7280); font-size: 0.75rem; margin-top: 2px; }
         @media (max-width: 992px) {
           .ed-side, .ed-main { grid-column: span 12; }
         }
@@ -1004,12 +1183,92 @@ export default function Consultation() {
               </div>
             </div>
           )}
+
+          {/* Patient billing — every charge on the account, with paid status */}
+          <div className="card">
+            <div className="card-header">
+              <h5 className="card-title">
+                <i className="bi bi-receipt me-1"></i> Billing
+              </h5>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  className={`btn btn-sm ${billingScope === "all" ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setBillingScope("all")}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${billingScope === "visit" ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setBillingScope("visit")}
+                >
+                  This visit
+                </button>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="ed-row">
+                <span className="ed-row__label">Total billed</span>
+                <span className="ed-row__value">{formatCurrency(billTotal)}</span>
+              </div>
+              <div className="ed-row">
+                <span className="ed-row__label">Paid</span>
+                <span className="ed-row__value">{formatCurrency(billPaid)}</span>
+              </div>
+              <div className="ed-row">
+                <span className="ed-row__label">Outstanding</span>
+                <span className={`ed-row__value ${billOutstanding > 0 ? "text-danger" : "text-success"}`}>
+                  {formatCurrency(billOutstanding)}
+                </span>
+              </div>
+
+              {shownBills.length === 0 ? (
+                <div className="text-sm text-muted" style={{ marginTop: "var(--space-3)" }}>
+                  No charges recorded{billingScope === "visit" ? " for this visit" : ""} yet.
+                </div>
+              ) : (
+                <div className="ed-scroll" style={{ marginTop: "var(--space-3)" }}>
+                  {shownBills.map((b) => (
+                    <div key={b.id} className="ed-bill">
+                      <div className="ed-bill__top">
+                        <span>
+                          <span className="tag">{b.source_type_display || b.source_type}</span>{" "}
+                          {String(b.visit) === String(visitId) && (
+                            <span className="badge badge-primary">This visit</span>
+                          )}
+                        </span>
+                        <StatusBadge status={b.status} />
+                      </div>
+                      <div className="ed-bill__top" style={{ marginTop: 4 }}>
+                        <span className="cell-mono">{b.invoice_number}</span>
+                        <strong>{formatCurrency(b.amount)}</strong>
+                      </div>
+                      {b.description && <div className="ed-bill__sub">{b.description}</div>}
+                      <div className="ed-bill__sub">
+                        {formatDate(b.created_at)}
+                        {Number(b.balance) > 0 && Number(b.amount_paid) > 0
+                          ? ` · Paid ${formatCurrency(b.amount_paid)} · Balance ${formatCurrency(b.balance)}`
+                          : Number(b.balance) > 0
+                          ? ` · Balance ${formatCurrency(b.balance)}`
+                          : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </aside>
 
         {/* Main */}
         <section className="ed-main">
           <div className="card">
-            <div className="ed-tabs" role="tablist">
+            <div
+              ref={tabsRef}
+              className={`ed-tabs${tabFade.left ? " fade-left" : ""}${tabFade.right ? " fade-right" : ""}`}
+              role="tablist"
+            >
               {TABS.map((tab) => {
                 const count = tabCounts[tab.key];
                 const dirtyBlocked = activeTab === "notes" && isDirty && tab.key !== "notes";
@@ -1090,30 +1349,30 @@ export default function Consultation() {
                     <label className="field-label" htmlFor="physical_examination">
                       Physical Examination
                     </label>
-                    <textarea
+                    <BulletTextarea
                       id="physical_examination"
                       name="physical_examination"
-                      className="textarea"
-                      rows={3}
-                      placeholder="Physical exam findings..."
+                      rows={4}
+                      placeholder="Physical exam findings, one point per bullet..."
                       value={form.physical_examination}
                       onChange={handleFormChange}
                     />
+                    <span className="field-hint">Press Enter for a new bullet point.</span>
                   </div>
 
                   <div className="field">
                     <label className="field-label" htmlFor="treatment_plan">
                       Treatment Plan
                     </label>
-                    <textarea
+                    <BulletTextarea
                       id="treatment_plan"
                       name="treatment_plan"
-                      className="textarea"
-                      rows={3}
-                      placeholder="Treatment plan and recommendations..."
+                      rows={4}
+                      placeholder="Treatment plan and recommendations, one point per bullet..."
                       value={form.treatment_plan}
                       onChange={handleFormChange}
                     />
+                    <span className="field-hint">Press Enter for a new bullet point.</span>
                   </div>
 
                   <div className="field mb-0">
@@ -1186,7 +1445,7 @@ export default function Consultation() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() => setShowPrescriptionModal(true)}
+                      onClick={openNewPrescription}
                     >
                       <i className="bi bi-plus-lg me-1"></i> Prescribe
                     </button>
@@ -1211,7 +1470,11 @@ export default function Consultation() {
                             <th>Dosage</th>
                             <th>Frequency</th>
                             <th>Duration</th>
+                            <th>Qty</th>
+                            <th>Unit Price</th>
+                            <th>Amount</th>
                             <th>Status</th>
+                            <th className="cell-actions"></th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1221,12 +1484,42 @@ export default function Consultation() {
                               <td>{rx.dosage}</td>
                               <td>{rx.frequency || "—"}</td>
                               <td>{rx.duration || "—"}</td>
+                              <td>{rx.quantity}</td>
+                              <td>{formatCurrency(rx.unit_price)}</td>
+                              <td>
+                                <strong>{formatCurrency(rx.total_amount)}</strong>
+                              </td>
                               <td>
                                 <StatusBadge status={rx.is_dispensed ? "DISPENSED" : "PENDING"} />
+                              </td>
+                              <td className="cell-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => openEditPrescription(rx)}
+                                  disabled={rx.is_locked}
+                                  title={
+                                    rx.is_locked
+                                      ? "Pharmacy has already processed this prescription"
+                                      : "Edit prescription"
+                                  }
+                                >
+                                  <i className="bi bi-pencil"></i>
+                                </button>
                               </td>
                             </tr>
                           ))}
                         </tbody>
+                        <tfoot>
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: "right" }}>
+                              <strong>Total prescribed</strong>
+                            </td>
+                            <td colSpan={3}>
+                              <strong>{formatCurrency(prescribedTotal)}</strong>
+                            </td>
+                          </tr>
+                        </tfoot>
                       </table>
                     </div>
                   )}
@@ -1520,137 +1813,14 @@ export default function Consultation() {
         </div>
       </Modal>
 
-      {/* Prescription modal */}
-      <Modal
-        show={showPrescriptionModal}
+      {/* Create / edit prescription — shared component */}
+      <PrescriptionModal
+        show={rxModal.open}
+        consultationId={consultation?.id}
+        prescription={rxModal.prescription}
         onClose={closePrescriptionModal}
-        title="New Prescription"
-        size="lg"
-        footer={
-          <>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={closePrescriptionModal}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={createPrescriptionForPatient}
-              disabled={submitting}
-            >
-              {submitting ? (
-                <span className="spinner-border spinner-border-sm" />
-              ) : (
-                <>
-                  <i className="bi bi-plus-lg me-1"></i>
-                  Prescribe
-                </>
-              )}
-            </button>
-          </>
-        }
-      >
-        <MedicineSearch
-          key={medKey}
-          required
-          id="rx_medicine_search"
-          error={rxError}
-          onSelect={(m) => {
-            setPrescriptionForm((prev) => ({ ...prev, medicine: m.id }));
-            setRxError("");
-          }}
-          onClear={() => setPrescriptionForm((prev) => ({ ...prev, medicine: "" }))}
-        />
-
-        <div className="grid-2">
-          <div className="field">
-            <label className="field-label" htmlFor="rx_dosage">
-              Dosage <span className="required">*</span>
-            </label>
-            <input
-              id="rx_dosage"
-              name="dosage"
-              type="text"
-              className="input"
-              placeholder="e.g., 500mg"
-              value={prescriptionForm.dosage}
-              onChange={(e) =>
-                setPrescriptionForm((prev) => ({ ...prev, dosage: e.target.value }))
-              }
-            />
-          </div>
-          <div className="field">
-            <label className="field-label" htmlFor="rx_frequency">
-              Frequency
-            </label>
-            <input
-              id="rx_frequency"
-              name="frequency"
-              type="text"
-              className="input"
-              placeholder="e.g., 3x daily"
-              value={prescriptionForm.frequency}
-              onChange={(e) =>
-                setPrescriptionForm((prev) => ({ ...prev, frequency: e.target.value }))
-              }
-            />
-          </div>
-        </div>
-
-        <div className="grid-3">
-          <div className="field">
-            <label className="field-label" htmlFor="rx_duration">
-              Duration
-            </label>
-            <input
-              id="rx_duration"
-              name="duration"
-              type="text"
-              className="input"
-              placeholder="e.g., 5 days"
-              value={prescriptionForm.duration}
-              onChange={(e) =>
-                setPrescriptionForm((prev) => ({ ...prev, duration: e.target.value }))
-              }
-            />
-          </div>
-          <div className="field">
-            <label className="field-label" htmlFor="rx_quantity">
-              Quantity
-            </label>
-            <input
-              id="rx_quantity"
-              name="quantity"
-              type="number"
-              className="input"
-              placeholder="e.g., 10"
-              value={prescriptionForm.quantity}
-              onChange={(e) =>
-                setPrescriptionForm((prev) => ({ ...prev, quantity: e.target.value }))
-              }
-            />
-          </div>
-          <div className="field">
-            <label className="field-label" htmlFor="rx_instructions">
-              Instructions
-            </label>
-            <input
-              id="rx_instructions"
-              name="instructions"
-              type="text"
-              className="input"
-              placeholder="e.g., After meals"
-              value={prescriptionForm.instructions}
-              onChange={(e) =>
-                setPrescriptionForm((prev) => ({ ...prev, instructions: e.target.value }))
-              }
-            />
-          </div>
-        </div>
-      </Modal>
+        onSaved={loadConsultation}
+      />
 
       {/* Add Procedure Modal */}
       <Modal

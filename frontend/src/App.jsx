@@ -11,6 +11,7 @@ import Login from "./pages/auth/Login.jsx";
 import Unauthorized from "./pages/auth/Unauthorized.jsx";
 import NotFound from "./pages/NotFound.jsx";
 import ModuleSettings from "./pages/settings/ModuleSettings.jsx";
+import BillAdjustments from "./pages/doctor/BillAdjustments.jsx";
 
 import Dashboard from "./pages/dashboard/Dashboard.jsx";
 import ReceptionistDashboard from "./pages/dashboard/ReceptionistDashboard.jsx";
@@ -444,7 +445,7 @@ export default function App() {
         <Route
           path="/nurse"
           element={
-            <ProtectedRoute allowedRoles={[ROLES.NURSE]}>
+            <ProtectedRoute allowedRoles={[ROLES.NURSE , ROLES.DOCTOR,]}>
               <NurseDashboard />
             </ProtectedRoute>
           }
@@ -830,6 +831,14 @@ export default function App() {
         <Route path="/billing/bulk-payment" element={<ProtectedRoute allowedRoles={[ROLES.CASHIER, ROLES.ACCOUNTANT]}><BulkPayment /></ProtectedRoute>} />
         <Route path="/billing/bulk-payment/:id/receipt" element={<ProtectedRoute allowedRoles={[ROLES.CASHIER, ROLES.ACCOUNTANT]}><BulkPaymentReceipt /></ProtectedRoute>} />
         <Route path="/billing/qr-scanner" element={<ProtectedRoute allowedRoles={[ROLES.CASHIER, ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER]}><QRScanner /></ProtectedRoute>} />
+        <Route
+          path="/bill-adjustments"
+          element={
+            <ProtectedRoute allowedRoles={[ROLES.DOCTOR, ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.GROUP_ADMIN]}>
+              <BillAdjustments />
+            </ProtectedRoute>
+          }
+        />
 
         <Route path="/laboratory/reports" element={<ProtectedRoute allowedRoles={[ROLES.LAB_TECHNOLOGIST]}><LabTechReport /></ProtectedRoute>} />
         <Route path="/laboratory/catalog" element={<ProtectedRoute allowedRoles={[ROLES.LAB_TECHNOLOGIST]}><LabTestCatalogManagement /></ProtectedRoute>} />

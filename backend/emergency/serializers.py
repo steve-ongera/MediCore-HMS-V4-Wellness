@@ -11,18 +11,50 @@ from .models import (
 
 class EmergencyBaySerializer(serializers.ModelSerializer):
     is_active = serializers.BooleanField(default=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
     current_patient = serializers.SerializerMethodField()
 
     class Meta:
         model = EmergencyBay
-        fields = ["id", "bay_number", "zone", "hourly_rate", "status", "is_active", "current_patient"]
+        fields = [
+            "id", "bay_number", "zone", "hourly_rate", "status", "is_active",
+            "branch", "branch_name", "current_patient",
+        ]
+        # status changes only via disposition flows or /set-status/; branch is server-set
+        read_only_fields = ["id", "status", "branch"]
+        validators = []  # uniqueness is checked in the viewset (per branch, ignoring deleted)
+
+    def validate_bay_number(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Bay number is required.")
+        return value
 
     def get_current_patient(self, obj):
-        ev = obj.emergency_visits.filter(status="IN_ED").first()
+        ev = (
+            obj.emergency_visits.filter(status="IN_ED")
+            .select_related("patient", "attending_doctor").first()
+        )
         if not ev:
             return None
-        return {"emergency_visit_id": str(ev.id), "patient_name": ev.patient.full_name}
+        p = ev.patient
+        return {
+            "emergency_visit_id": str(ev.id),
+            "patient_name": p.full_name,           # kept: existing screens use these two
+            "visit_number": ev.visit_number,
+            "hospital_number": p.hospital_number,
+            "gender": p.gender,
+            "age": p.age,
+            "phone": p.phone,
+            "triage_level": ev.triage_level,
+            "arrival_mode": ev.arrival_mode,
+            "chief_complaint": ev.chief_complaint,
+            "arrived_at": ev.arrived_at,
+            "duration_hours": round(ev.duration_hours, 2),
+            "attending_doctor": ev.attending_doctor.get_full_name() if ev.attending_doctor else None,
+        }
 
+    
 
 class TriageVitalsSerializer(serializers.ModelSerializer):
     recorded_by_name = serializers.CharField(source="recorded_by.get_full_name", read_only=True)
@@ -75,11 +107,21 @@ class EmergencyMedicationOrderSerializer(serializers.ModelSerializer):
     patient_name = serializers.CharField(source="emergency_visit.patient.full_name", read_only=True)
     emergency_visit_number = serializers.CharField(source="emergency_visit.visit_number", read_only=True)
 
+    unit_price = serializers.DecimalField(source="medicine.unit_price", max_digits=12, decimal_places=2, read_only=True)
+    total_amount = serializers.SerializerMethodField()
+    is_locked = serializers.SerializerMethodField()
+
+    def get_total_amount(self, obj):
+        return str(obj.medicine.unit_price * obj.quantity)
+
+    def get_is_locked(self, obj):
+        return obj.administrations.exists() or not obj.is_active
+
     class Meta:
         model = EmergencyMedicationOrder
         fields = [
             "id", "emergency_visit", "emergency_visit_number", "patient_name", "medicine", "medicine_name",
-            "dosage", "route", "quantity", "is_active", "ordered_by", "ordered_by_name", "ordered_at",
+            "dosage", "route", "quantity", "is_active", "ordered_by", "ordered_by_name", "ordered_at", "unit_price", "total_amount", "is_locked"
         ]
         read_only_fields = ["id", "ordered_by", "ordered_at"]
 

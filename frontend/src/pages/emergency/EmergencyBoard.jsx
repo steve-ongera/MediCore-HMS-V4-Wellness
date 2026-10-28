@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useAuth, ROLES } from "../../context/AuthContext";
 import { getActiveEmergencyVisits, getEmergencyVisits } from "../../services/api";
+import BayManagement from "./BayManagement";
 
 const TRIAGE_META = {
   1: { label: "Resuscitation", badge: "badge-danger" },
@@ -19,8 +21,25 @@ const STATUS_META = {
   DECEASED: { label: "Deceased", badge: "badge-danger" },
 };
 
+const tabStyle = (active) => ({
+  padding: "var(--space-2) var(--space-4)",
+  marginRight: "var(--space-2)",
+  border: "none",
+  borderBottom: active ? "2px solid var(--primary)" : "2px solid transparent",
+  background: "transparent",
+  fontWeight: active ? 600 : 400,
+  color: active ? "var(--primary)" : "var(--text-secondary)",
+  cursor: "pointer",
+});
+
 export default function EmergencyBoard() {
-  const [activeTab, setActiveTab] = useState("board"); // "board" | "history"
+  const { hasRole } = useAuth();
+  const canManageBays = hasRole(
+    ROLES.DOCTOR, ROLES.NURSE, ROLES.RECEPTIONIST, ROLES.SUPER_ADMIN, ROLES.GROUP_ADMIN
+  );
+
+  const [activeTab, setActiveTab] = useState("board"); // "board" | "history" | "bays"
+  const [bayRefreshKey, setBayRefreshKey] = useState(0);
 
   // ---- Active board state -------------------------------------------
   const [visits, setVisits] = useState([]);
@@ -91,6 +110,7 @@ export default function EmergencyBoard() {
     if (activeTab === "history" && !historyLoaded) {
       loadHistory(1);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   // Debounce free-text search, re-fetch page 1 whenever search/status change
@@ -121,6 +141,12 @@ export default function EmergencyBoard() {
     }
   };
 
+  const handleRefresh = () => {
+    if (activeTab === "board") load();
+    else if (activeTab === "history") loadHistory(historyPage);
+    else setBayRefreshKey((k) => k + 1);
+  };
+
   if (loading) {
     return (
       <div className="loading-screen">
@@ -136,13 +162,10 @@ export default function EmergencyBoard() {
         <div>
           <div className="page-eyebrow">Emergency Department</div>
           <h1 className="page-title">Emergency Board</h1>
-          <p className="page-subtitle">Active emergency patients</p>
+          <p className="page-subtitle">Active emergency patients, visit history and bays</p>
         </div>
         <div className="page-header__actions">
-          <button
-            className="btn btn-secondary"
-            onClick={() => (activeTab === "board" ? load() : loadHistory(historyPage))}
-          >
+          <button className="btn btn-secondary" onClick={handleRefresh}>
             <i className="bi bi-arrow-clockwise  me-1"></i> Refresh
           </button>
           <Link to="/emergency/register" className="btn btn-primary">
@@ -157,16 +180,7 @@ export default function EmergencyBoard() {
           type="button"
           className={`tab-btn ${activeTab === "board" ? "tab-btn--active" : ""}`}
           onClick={() => setActiveTab("board")}
-          style={{
-            padding: "var(--space-2) var(--space-4)",
-            marginRight: "var(--space-2)",
-            border: "none",
-            borderBottom: activeTab === "board" ? "2px solid var(--primary)" : "2px solid transparent",
-            background: "transparent",
-            fontWeight: activeTab === "board" ? 600 : 400,
-            color: activeTab === "board" ? "var(--primary)" : "var(--text-secondary)",
-            cursor: "pointer",
-          }}
+          style={tabStyle(activeTab === "board")}
         >
           <i className="bi bi-grid me-1"></i> Active Board
         </button>
@@ -174,17 +188,17 @@ export default function EmergencyBoard() {
           type="button"
           className={`tab-btn ${activeTab === "history" ? "tab-btn--active" : ""}`}
           onClick={() => setActiveTab("history")}
-          style={{
-            padding: "var(--space-2) var(--space-4)",
-            border: "none",
-            borderBottom: activeTab === "history" ? "2px solid var(--primary)" : "2px solid transparent",
-            background: "transparent",
-            fontWeight: activeTab === "history" ? 600 : 400,
-            color: activeTab === "history" ? "var(--primary)" : "var(--text-secondary)",
-            cursor: "pointer",
-          }}
+          style={tabStyle(activeTab === "history")}
         >
           <i className="bi bi-clock-history me-1"></i> Visit History
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "bays" ? "tab-btn--active" : ""}`}
+          onClick={() => setActiveTab("bays")}
+          style={tabStyle(activeTab === "bays")}
+        >
+          <i className="bi bi-heart-pulse me-1"></i> Bays
         </button>
       </div>
 
@@ -446,6 +460,10 @@ export default function EmergencyBoard() {
             )}
           </div>
         </>
+      )}
+
+      {activeTab === "bays" && (
+        <BayManagement canManage={canManageBays} refreshKey={bayRefreshKey} />
       )}
     </>
   );

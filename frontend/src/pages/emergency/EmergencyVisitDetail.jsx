@@ -9,7 +9,6 @@ import {
   createEmergencyNote,
   orderEmergencyProcedure,
   completeEmergencyProcedure,
-  createEmergencyMedicationOrder,
   recordEmergencyMedicationAdministration,
   orderEmergencyLab,
   cancelEmergencyLabOrder,
@@ -27,7 +26,7 @@ import {
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
 import { toast } from "../../context/ToastContext.jsx";
-import MedicineSearch from "../../components/MedicineSearch";
+import PrescriptionModal from "../../components/PrescriptionModal";
 import EmergencyProcedureSearch from "../../components/EmergencyProcedureSearch";
 import LabTestSearch from "../../components/LabTestSearch";
 import DiagnosisSearch from "../../components/DiagnosisSearch";
@@ -56,8 +55,8 @@ const LAB_BADGE = {
 
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
-  addressLine1: "P.O BOX 00000-80100, MOMBASA",
-  addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke",
+  addressLine1: "P.O BOX 80700, MOMBASA",
+  addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com",
   motto: "YOUR HEALTH, OUR PRIORITY",
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)",
@@ -128,8 +127,11 @@ export default function EmergencyVisitDetail() {
   const [orderingLabs, setOrderingLabs] = useState(false);
 
   // --- Medicine order form (picker itself is <MedicineSearch>) -------------
-  const [medOrder, setMedOrder] = useState({ medicine: "", dosage: "", route: "IV", quantity: 1 });
-  const [medKey, setMedKey] = useState(0);
+  // Create / edit is handled by the shared <PrescriptionModal mode="emergency">.
+  const [medModal, setMedModal] = useState({ open: false, order: null });
+  const openNewMedOrder = () => setMedModal({ open: true, order: null });
+  const openEditMedOrder = (order) => setMedModal({ open: true, order });
+  const closeMedModal = () => setMedModal({ open: false, order: null });
 
   // --- Diagnosis form (picker itself is <DiagnosisSearch>) -----------------
   const [selectedDiagnosis, setSelectedDiagnosis] = useState(null);
@@ -349,39 +351,6 @@ export default function EmergencyVisitDetail() {
       flashSuccess("Lab order cancelled");
       load(true);
       loadBilling();
-    } catch (err) {
-      flashError(err.message);
-    }
-  };
-
-  // --- Medicine: pick from <MedicineSearch> --------------------------------
-  const handleMedicinePicked = (m) => {
-    setMedOrder((p) => ({ ...p, medicine: m.id }));
-  };
-  const handleMedicineCleared = () => {
-    setMedOrder((p) => ({ ...p, medicine: "" }));
-  };
-  const handleMedicineUpdated = () => {
-    load(true);
-  };
-
-  const handleMedOrderChange = (f) => (e) => setMedOrder((p) => ({ ...p, [f]: e.target.value }));
-  const submitMedOrder = async (e) => {
-    e.preventDefault();
-    if (!medOrder.medicine) {
-      flashError("Please pick a medicine from the list.");
-      return;
-    }
-    try {
-      await createEmergencyMedicationOrder({
-        emergency_visit: id,
-        ...medOrder,
-        quantity: Number(medOrder.quantity) || 1,
-      });
-      setMedOrder({ medicine: "", dosage: "", route: "IV", quantity: 1 });
-      setMedKey((k) => k + 1);
-      flashSuccess("Medication ordered");
-      load(true);
     } catch (err) {
       flashError(err.message);
     }
@@ -896,6 +865,7 @@ export default function EmergencyVisitDetail() {
   const proceduresList = ed.procedures || [];
   const labOrdersList = ed.lab_orders || [];
   const medOrdersList = ed.medication_orders || [];
+  const medOrdersTotal = medOrdersList.reduce((sum, m) => sum + Number(m.total_amount || 0), 0);
 
   const tabs = [
     { key: "vitals", label: "Vitals", icon: "bi-heart-pulse", count: vitalsList.length },
@@ -1684,79 +1654,11 @@ export default function EmergencyVisitDetail() {
               {currentTab === "medications" && (
                 <>
                   {isActive && (
-                    <form onSubmit={submitMedOrder} style={{ marginBottom: "var(--space-4)" }}>
-                      <div
-                        className="field-row"
-                        style={{
-                          display: "flex",
-                          gap: "var(--space-2)",
-                          alignItems: "flex-start",
-                          flexWrap: "nowrap",
-                        }}
-                      >
-                        {/* Big medicine search — click to browse every medicine,
-                            type to narrow, or add a missing one from the pop-up. */}
-                        <div style={{ flex: "4 1 0", minWidth: 0 }}>
-                          <MedicineSearch
-                            key={medKey}
-                            id={`ed-med-${id}`}
-                            label=""
-                            required
-                            placeholder="Click to browse or search medicine..."
-                            onSelect={handleMedicinePicked}
-                            onClear={handleMedicineCleared}
-                            onMedicineUpdated={handleMedicineUpdated}
-                          />
-                        </div>
-
-                        {/* Dosage — narrower */}
-                        <div className="field" style={{ marginBottom: 0, flex: "1 1 0", maxWidth: 140 }}>
-                          <input
-                            type="text"
-                            className="input"
-                            placeholder="Dosage"
-                            value={medOrder.dosage}
-                            onChange={handleMedOrderChange("dosage")}
-                            required
-                          />
-                        </div>
-
-                        {/* Route — fixed-ish */}
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 110px" }}>
-                          <select
-                            className="select"
-                            value={medOrder.route}
-                            onChange={handleMedOrderChange("route")}
-                          >
-                            <option value="IV">IV</option>
-                            <option value="IM">IM</option>
-                            <option value="SC">SC</option>
-                            <option value="ORAL">Oral</option>
-                            <option value="OTHER">Other</option>
-                          </select>
-                        </div>
-
-                        {/* Qty — small */}
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 90px" }}>
-                          <input
-                            type="number"
-                            className="input"
-                            min="1"
-                            placeholder="Qty"
-                            value={medOrder.quantity}
-                            onChange={handleMedOrderChange("quantity")}
-                            required
-                          />
-                        </div>
-
-                        {/* Order button */}
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 auto" }}>
-                          <button type="submit" className="btn btn-primary">
-                            <i className="bi bi-plus-circle me-1"></i> Order
-                          </button>
-                        </div>
-                      </div>
-                    </form>
+                    <div style={{ marginBottom: "var(--space-4)" }}>
+                      <button type="button" className="btn btn-primary" onClick={openNewMedOrder}>
+                        <i className="bi bi-plus-circle me-1"></i> Order Medication
+                      </button>
+                    </div>
                   )}
                   {medOrdersList.length === 0 ? (
                     <div className="text-sm text-muted text-center" style={{ padding: "var(--space-4)" }}>
@@ -1770,13 +1672,26 @@ export default function EmergencyVisitDetail() {
                             <div className="rx-item__name">{m.medicine_name}</div>
                             <div className="rx-item__detail">
                               {m.dosage} • {m.route} • Qty: {m.quantity}
+                              {m.unit_price != null && <> • {formatCurrency(m.unit_price)} each</>}
                             </div>
                           </div>
                           <div className="flex gap-2 align-items-center">
+                            <strong>{formatCurrency(m.total_amount || 0)}</strong>
                             <span className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}>
                               <span className="badge-dot"></span>
                               {m.is_active ? "Active" : "Complete"}
                             </span>
+                            {isActive && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                title={m.is_locked ? "Already given - cannot edit" : "Edit order"}
+                                disabled={m.is_locked}
+                                onClick={() => openEditMedOrder(m)}
+                              >
+                                <i className="bi bi-pencil"></i>
+                              </button>
+                            )}
                             {isActive && m.is_active && (
                               <button
                                 className="btn btn-success btn-sm"
@@ -1788,6 +1703,12 @@ export default function EmergencyVisitDetail() {
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {medOrdersList.length > 0 && (
+                    <div className="ed-row" style={{ marginTop: "var(--space-3)" }}>
+                      <span className="ed-row__label">Total ordered (estimate, billed when given)</span>
+                      <span className="ed-row__value">{formatCurrency(medOrdersTotal)}</span>
                     </div>
                   )}
                 </>
@@ -2055,6 +1976,18 @@ export default function EmergencyVisitDetail() {
           </div>
         </section>
       </div>
+
+      <PrescriptionModal
+        mode="emergency"
+        show={medModal.open}
+        emergencyVisitId={id}
+        prescription={medModal.order}
+        onClose={closeMedModal}
+        onSaved={() => {
+          load(true);
+          loadBilling();
+        }}
+      />
     </>
   );
 }

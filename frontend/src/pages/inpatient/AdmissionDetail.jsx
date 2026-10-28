@@ -12,7 +12,6 @@ import {
   createWardRound,
   createNursingNote,
   saveInpatientVitals,
-  createMedicationOrder,
   discontinueMedicationOrder,
   recordMedicationAdministration,
   getRadiologyTestCatalog,
@@ -20,20 +19,23 @@ import {
   orderRadiologyForAdmission,
   orderProcedureForAdmission,
   completeProcedure,
+  addAdmissionDiagnosis,
+  removeAdmissionDiagnosis,
 } from "../../services/api";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
-import MedicineSearch from "../../components/MedicineSearch";
+import PrescriptionModal from "../../components/PrescriptionModal";
 import LabTestSearch from "../../components/LabTestSearch";
 import InpatientProcedureSearch from "../../components/InpatientProcedureSearch";
+import DiagnosisSearch from "../../components/DiagnosisSearch";
 
 // ---------------------------------------------------------------------------
 // REPORT PDF — EDIT THESE: clinic details shown on the report header/footer
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
-  addressLine1: "P.O BOX 00000-80100, MOMBASA",
-  addressLine2: "Tel: +254 700 000 000  |  Email: info@wellnessmedical.co.ke",
+  addressLine1: "P.O BOX 80700, MOMBASA",
+  addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com",
   motto: "YOUR HEALTH, OUR PRIORITY",
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)",
@@ -74,7 +76,7 @@ export default function AdmissionDetail() {
 
   // Top-level tab state (UI only).
   const [activeTab, setActiveTab] = useState("patient"); // patient | clinical | medications | procedures | billing | actions
-  const [clinicalSub, setClinicalSub] = useState("rounds"); // rounds | nursing | vitals | lab | radiology
+  const [clinicalSub, setClinicalSub] = useState("diagnosis"); // diagnosis | rounds | nursing | vitals | lab | radiology
   const [actionsSub, setActionsSub] = useState("discharge"); // discharge | transfer
   const [patientSub, setPatientSub] = useState("info"); // info | transfers
 
@@ -99,14 +101,11 @@ export default function AdmissionDetail() {
     shift: "MORNING",
   });
 
-  const [medOrder, setMedOrder] = useState({
-    medicine: "",
-    dosage: "",
-    route: "ORAL",
-    frequency: "",
-    quantity: 1,
-  });
-  const [medKey, setMedKey] = useState(0);
+  // Create / edit is handled by the shared <PrescriptionModal mode="inpatient">.
+  const [medModal, setMedModal] = useState({ open: false, order: null });
+  const openNewMedOrder = () => setMedModal({ open: true, order: null });
+  const openEditMedOrder = (order) => setMedModal({ open: true, order });
+  const closeMedModal = () => setMedModal({ open: false, order: null });
 
   const [wards, setWards] = useState([]);
   const [transferWard, setTransferWard] = useState("");
@@ -130,6 +129,13 @@ export default function AdmissionDetail() {
   const [procedureNotes, setProcedureNotes] = useState("");
   const [procKey, setProcKey] = useState(0);
   const [orderSubmitting, setOrderSubmitting] = useState(false);
+
+  // Diagnoses: the DiagnosisSearch component loads its own ICD-10 list.
+  // diagKey resets the search box after a successful add.
+  const [selectedDiagnosis, setSelectedDiagnosis] = useState(null);
+  const [diagKey, setDiagKey] = useState(0);
+  const [diagPrimary, setDiagPrimary] = useState(false);
+  const [diagNotes, setDiagNotes] = useState("");
 
   const [generatingPdf, setGeneratingPdf] = useState(false);
 
@@ -223,43 +229,6 @@ export default function AdmissionDetail() {
     e.preventDefault();
     try {
       await saveInpatientVitals({ admission: id, ...vitals });
-      loadAdmission();
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  const handleMedOrderChange = (field) => (e) => {
-    setMedOrder((prev) => ({ ...prev, [field]: e.target.value }));
-  };
-
-  const handleMedicineSelect = (medicine) => {
-    setMedOrder((prev) => ({ ...prev, medicine: medicine.id }));
-  };
-  const handleMedicineClear = () => {
-    setMedOrder((prev) => ({ ...prev, medicine: "" }));
-  };
-
-  const handleCreateMedOrder = async (e) => {
-    e.preventDefault();
-    if (!medOrder.medicine) {
-      setError("Please pick a medicine from the list.");
-      return;
-    }
-    try {
-      await createMedicationOrder({
-        admission: id,
-        ...medOrder,
-        quantity: Number(medOrder.quantity) || 1,
-      });
-      setMedOrder({
-        medicine: "",
-        dosage: "",
-        route: "ORAL",
-        frequency: "",
-        quantity: 1,
-      });
-      setMedKey((k) => k + 1);
       loadAdmission();
     } catch (err) {
       setError(err.message);
@@ -394,6 +363,41 @@ export default function AdmissionDetail() {
     }
   };
 
+  const handleAddDiagnosis = async (e) => {
+    e.preventDefault();
+    if (!selectedDiagnosis) {
+      setError("Please pick a diagnosis from the list.");
+      return;
+    }
+    setOrderSubmitting(true);
+    try {
+      await addAdmissionDiagnosis(id, {
+        code: selectedDiagnosis.code,
+        is_primary: diagPrimary,
+        notes: diagNotes,
+      });
+      setSelectedDiagnosis(null);
+      setDiagKey((k) => k + 1); // clears the search box
+      setDiagPrimary(false);
+      setDiagNotes("");
+      loadAdmission();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setOrderSubmitting(false);
+    }
+  };
+
+  const handleRemoveDiagnosis = async (diagId) => {
+    if (!window.confirm("Remove this diagnosis?")) return;
+    try {
+      await removeAdmissionDiagnosis(id, diagId);
+      loadAdmission();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const goToBillingPayment = () => {
     const unpaidInvoice = billing?.invoices?.find(
       (inv) => Number(inv.balance) > 0
@@ -406,7 +410,7 @@ export default function AdmissionDetail() {
   };
 
   // -------------------------------------------------------------------------
-  // PDF generation (unchanged)
+  // PDF generation
   // -------------------------------------------------------------------------
   const generateAdmissionReportPdf = async (admissionData, billingData) => {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -644,7 +648,20 @@ export default function AdmissionDetail() {
     };
 
     renderTableSection(
-      "3. Ward Rounds",
+      "3. Diagnoses",
+      ["Code", "Description", "Type", "Notes"],
+      (admissionData.diagnoses || []).map((d) => [
+        d.code,
+        d.description,
+        d.is_primary ? "Primary" : "Secondary",
+        d.notes || "—",
+      ]),
+      "No diagnoses recorded.",
+      { 0: { cellWidth: 20 } }
+    );
+
+    renderTableSection(
+      "4. Ward Rounds",
       ["Date", "Doctor", "Notes", "Plan"],
       (admissionData.ward_rounds || []).map((r) => [
         formatDateTime(r.round_date),
@@ -656,7 +673,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "4. Nursing Notes",
+      "5. Nursing Notes",
       ["Shift", "Nurse", "Note"],
       (admissionData.nursing_notes || []).map((n) => [
         n.shift || "—",
@@ -667,7 +684,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "5. Vitals",
+      "6. Vitals",
       ["Date/Time", "Shift", "BP", "Temp", "Pulse", "RR", "SpO2", "BMI"],
       (admissionData.vitals || []).map((v) => [
         formatDateTime(v.recorded_at),
@@ -683,7 +700,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "6. Medication Orders",
+      "7. Medication Orders",
       ["Medicine", "Dosage", "Route", "Frequency", "Qty", "Status"],
       (admissionData.medication_orders || []).map((m) => [
         m.medicine_name || "—",
@@ -697,7 +714,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "7. Lab Requests",
+      "8. Lab Requests",
       ["Test", "Price", "Status", "Ordered", "Result"],
       (admissionData.lab_orders || []).map((o) => [
         o.test_name || "—",
@@ -711,7 +728,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "8. Radiology Requests",
+      "9. Radiology Requests",
       ["Test", "Price", "Status", "Ordered"],
       (admissionData.radiology_orders || []).map((o) => [
         o.test_name || "—",
@@ -724,7 +741,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "9. Procedures",
+      "10. Procedures",
       ["Procedure", "Price", "Notes", "Status", "Ordered"],
       (admissionData.procedures || []).map((p) => [
         p.procedure_name || "—",
@@ -738,7 +755,7 @@ export default function AdmissionDetail() {
     );
 
     renderTableSection(
-      "10. Bed Transfer History",
+      "11. Bed Transfer History",
       ["Date", "From", "To", "Reason"],
       (admissionData.bed_transfers || []).map((t) => [
         formatDateTime(t.transferred_at),
@@ -884,6 +901,8 @@ export default function AdmissionDetail() {
   const isActive = admission.status === "ADMITTED";
   const hasOutstandingBalance = Number(billing?.balance || 0) > 0;
 
+  const diagnosesList = admission.diagnoses || [];
+  const diagnosesCount = diagnosesList.length;
   const roundsCount = (admission.ward_rounds || []).length;
   const nursingCount = (admission.nursing_notes || []).length;
   const vitalsCount = (admission.vitals || []).length;
@@ -892,6 +911,8 @@ export default function AdmissionDetail() {
   const radCount = (admission.radiology_orders || []).length;
   const procCount = (admission.procedures || []).length;
   const transfersCount = (admission.bed_transfers || []).length;
+  const clinicalCount =
+    diagnosesCount + roundsCount + nursingCount + vitalsCount + labCount + radCount;
 
   const getStatusBadge = (status) => {
     const statusMap = {
@@ -1145,13 +1166,27 @@ export default function AdmissionDetail() {
                 )}
               </div>
 
-              {admission.admission_diagnosis && (
+              {(diagnosesList.length > 0 || admission.admission_diagnosis) && (
                 <div style={{ marginTop: "var(--space-3)" }}>
                   <div className="text-sm text-muted">Diagnosis</div>
-                  <div className="diagnosis-chip">
-                    <span className="diagnosis-chip__code">DX</span>
-                    {admission.admission_diagnosis}
-                  </div>
+                  {diagnosesList.length > 0 ? (
+                    diagnosesList.map((d) => (
+                      <div key={d.id} className="diagnosis-chip">
+                        <span className="diagnosis-chip__code">{d.code}</span>
+                        {d.description}
+                        {d.is_primary && (
+                          <span className="badge badge-primary" style={{ marginLeft: 6 }}>
+                            Primary
+                          </span>
+                        )}
+                      </div>
+                    ))
+                  ) : (
+                    <div className="diagnosis-chip">
+                      <span className="diagnosis-chip__code">DX</span>
+                      {admission.admission_diagnosis}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1240,10 +1275,8 @@ export default function AdmissionDetail() {
                 >
                   <i className={`bi ${t.icon}`}></i>
                   {t.label}
-                  {t.key === "clinical" && (roundsCount + nursingCount + vitalsCount + labCount + radCount) > 0 && (
-                    <span className="adm-tab__count">
-                      {roundsCount + nursingCount + vitalsCount + labCount + radCount}
-                    </span>
+                  {t.key === "clinical" && clinicalCount > 0 && (
+                    <span className="adm-tab__count">{clinicalCount}</span>
                   )}
                   {t.key === "medications" && medsCount > 0 && (
                     <span className="adm-tab__count">{medsCount}</span>
@@ -1362,10 +1395,24 @@ export default function AdmissionDetail() {
                 </>
               )}
 
-              {/* ---------------- CLINICAL (rounds / nursing / vitals / lab / radiology) ---------------- */}
+              {/* ---------------- CLINICAL (diagnosis / rounds / nursing / vitals / lab / radiology) ---------------- */}
               {currentTab === "clinical" && (
                 <>
                   <div className="adm-subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={clinicalSub === "diagnosis"}
+                      className={`adm-subtab ${clinicalSub === "diagnosis" ? "is-active" : ""}`}
+                      onClick={() => setClinicalSub("diagnosis")}
+                    >
+                      <i className="bi bi-clipboard2-pulse"></i> Diagnosis
+                      {diagnosesCount > 0 && (
+                        <span className="adm-tab__count" style={{ marginLeft: 4 }}>
+                          {diagnosesCount}
+                        </span>
+                      )}
+                    </button>
                     <button
                       type="button"
                       role="tab"
@@ -1437,6 +1484,96 @@ export default function AdmissionDetail() {
                       )}
                     </button>
                   </div>
+
+                  {clinicalSub === "diagnosis" && (
+                    <>
+                      {isActive && (
+                        <form onSubmit={handleAddDiagnosis} style={{ marginBottom: "var(--space-4)" }}>
+                          {/* Click to browse every ICD-10 code, type to search, or add a missing one */}
+                          <DiagnosisSearch
+                            key={diagKey}
+                            id={`admission-diag-${id}`}
+                            required
+                            excludeCodes={diagnosesList.map((d) => d.code)}
+                            onSelect={setSelectedDiagnosis}
+                            onClear={() => setSelectedDiagnosis(null)}
+                          />
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: "var(--space-3)",
+                              alignItems: "center",
+                              marginTop: "var(--space-3)",
+                            }}
+                          >
+                            <div className="field" style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+                              <input
+                                type="text"
+                                className="input"
+                                placeholder="Notes (optional)"
+                                maxLength={255}
+                                value={diagNotes}
+                                onChange={(e) => setDiagNotes(e.target.value)}
+                              />
+                            </div>
+                            <label
+                              className="text-sm"
+                              style={{ display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={diagPrimary}
+                                onChange={(e) => setDiagPrimary(e.target.checked)}
+                              />
+                              Primary
+                            </label>
+                            <button
+                              type="submit"
+                              className="btn btn-primary"
+                              disabled={orderSubmitting || !selectedDiagnosis}
+                            >
+                              <i className="bi bi-plus-circle me-1"></i> Add
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {diagnosesCount === 0 ? (
+                        <div
+                          className="text-sm text-muted text-center"
+                          style={{ padding: "var(--space-6)" }}
+                        >
+                          No diagnoses recorded
+                        </div>
+                      ) : (
+                        <div className="rx-list adm-scroll">
+                          {diagnosesList.map((d) => (
+                            <div key={d.id} className="rx-item">
+                              <div style={{ minWidth: 0 }}>
+                                <div className="rx-item__name">
+                                  {d.code} — {d.description}{" "}
+                                  {d.is_primary && <span className="badge badge-primary">Primary</span>}
+                                </div>
+                                <div className="rx-item__detail">
+                                  {d.notes || "—"} • {d.diagnosed_by_name} •{" "}
+                                  {new Date(d.diagnosed_at).toLocaleString()}
+                                </div>
+                              </div>
+                              {isActive && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => handleRemoveDiagnosis(d.id)}
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
 
                   {clinicalSub === "rounds" && (
                     <>
@@ -1877,86 +2014,11 @@ export default function AdmissionDetail() {
               {currentTab === "medications" && (
                 <>
                   {isActive && (
-                    <form onSubmit={handleCreateMedOrder} style={{ marginBottom: "var(--space-4)" }}>
-                      <div
-                        className="field-row"
-                        style={{
-                          display: "flex",
-                          gap: "var(--space-2)",
-                          alignItems: "flex-end",
-                          flexWrap: "nowrap",
-                        }}
-                      >
-                        {/* Big medicine search — matches the Consultation prescription
-                            modal: the component's built-in Medicine | Price table. */}
-                        <div style={{ flex: "1 1 auto", minWidth: 0 }}>
-                          <MedicineSearch
-                            key={medKey}
-                            id={`admission-med-${id}`}
-                            required
-                            label="Medicine"
-                            placeholder="Search or select a medicine..."
-                            onSelect={handleMedicineSelect}
-                            onClear={handleMedicineClear}
-                          />
-                        </div>
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 110px" }}>
-                          <label className="field-label">Dosage</label>
-                          <input
-                            type="text"
-                            className="input"
-                            placeholder="e.g. 500mg"
-                            value={medOrder.dosage}
-                            onChange={handleMedOrderChange("dosage")}
-                            required
-                          />
-                        </div>
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 100px" }}>
-                          <label className="field-label">Route</label>
-                          <select
-                            className="select"
-                            value={medOrder.route}
-                            onChange={handleMedOrderChange("route")}
-                          >
-                            <option value="ORAL">Oral</option>
-                            <option value="IV">IV</option>
-                            <option value="IM">IM</option>
-                            <option value="SC">SC</option>
-                            <option value="TOPICAL">Topical</option>
-                          </select>
-                        </div>
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 130px" }}>
-                          <label className="field-label">Frequency</label>
-                          <input
-                            type="text"
-                            className="input"
-                            placeholder="e.g. 8h"
-                            value={medOrder.frequency}
-                            onChange={handleMedOrderChange("frequency")}
-                            required
-                          />
-                        </div>
-                        <div className="field" style={{ marginBottom: 0, flex: "0 0 80px" }}>
-                          <label className="field-label">Qty</label>
-                          <input
-                            type="number"
-                            className="input"
-                            min="1"
-                            placeholder="Qty"
-                            value={medOrder.quantity}
-                            onChange={handleMedOrderChange("quantity")}
-                            required
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="submit"
-                        className="btn btn-primary"
-                        style={{ marginTop: "var(--space-3)" }}
-                      >
+                    <div style={{ marginBottom: "var(--space-4)" }}>
+                      <button type="button" className="btn btn-primary" onClick={openNewMedOrder}>
                         <i className="bi bi-plus-circle me-1"></i> Add Medication Order
                       </button>
-                    </form>
+                    </div>
                   )}
                   {medsCount === 0 ? (
                     <div
@@ -1973,9 +2035,13 @@ export default function AdmissionDetail() {
                             <div className="rx-item__name">{m.medicine_name}</div>
                             <div className="rx-item__detail">
                               {m.dosage} • {m.route} • {m.frequency} • Qty: {m.quantity}
+                              {m.unit_price != null && <> • {formatCurrency(m.unit_price)} each</>}
                             </div>
                           </div>
                           <div className="flex gap-2 align-items-center">
+                            <strong title="Per dose - billed each time a dose is given">
+                              {formatCurrency(m.total_amount || 0)}
+                            </strong>
                             <span
                               className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}
                             >
@@ -1984,6 +2050,14 @@ export default function AdmissionDetail() {
                             </span>
                             {isActive && m.is_active && (
                               <>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  title="Edit order"
+                                  onClick={() => openEditMedOrder(m)}
+                                >
+                                  <i className="bi bi-pencil"></i>
+                                </button>
                                 <button
                                   className="btn btn-success btn-sm"
                                   onClick={() => handleAdministerMed(m.id)}
@@ -2372,6 +2446,18 @@ export default function AdmissionDetail() {
           </div>
         </section>
       </div>
+
+      <PrescriptionModal
+        mode="inpatient"
+        show={medModal.open}
+        admissionId={id}
+        prescription={medModal.order}
+        onClose={closeMedModal}
+        onSaved={() => {
+          loadAdmission();
+          loadBilling();
+        }}
+      />
     </>
   );
 }
