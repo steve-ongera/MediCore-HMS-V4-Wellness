@@ -166,8 +166,10 @@ export default function RegisterPatient() {
         created_by: user?.id,
       };
       await createPatient(payload);
-      toast.success("Patient registered successfully!");
-      navigate("/patients");
+      toast.success("Patient registered successfully! Now register their visit.");
+      // Straight on to the visit screen so reception can book the visit
+      // without going back through the patient list.
+      navigate("/visits/register");
     } catch (err) {
       toast.error(err.message || "Failed to register patient");
     } finally {

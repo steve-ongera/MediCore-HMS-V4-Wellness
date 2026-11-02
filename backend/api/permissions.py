@@ -5,13 +5,16 @@ from api.models import Role
 
 def _is_super_or_group_admin(user):
     """
-    GROUP_ADMIN is a superset role above SUPER_ADMIN — it should pass every
-    gate SUPER_ADMIN passes, plus true Django superusers, consistent with
+    Full-access check used by every gate in this file.
+    GROUP_ADMIN is a superset role above SUPER_ADMIN, and DOCTOR is granted
+    the same full access, so a doctor passes every gate an admin passes.
+    Also true Django superusers, consistent with
     branches.permissions.get_accessible_branch_ids' same convention.
     """
     return bool(
         user.role == Role.SUPER_ADMIN
         or user.role == Role.GROUP_ADMIN
+        or user.role == Role.DOCTOR
         or user.is_superuser
     )
 
@@ -70,9 +73,8 @@ class IsReceptionist(HasRole):
 
 class IsCashierOrAccountant(HasRole):
     def has_permission(self, request, view):
-        view.allowed_roles = [Role.CASHIER, Role.ACCOUNTANT]
+        view.allowed_roles = [Role.CASHIER, Role.ACCOUNTANT, Role.PHARMACIST]
         return super().has_permission(request, view)
-
 
 class IsNurse(HasRole):
     def has_permission(self, request, view):

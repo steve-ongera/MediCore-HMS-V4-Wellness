@@ -7,7 +7,7 @@ from .models import (
     EmergencyMedicationOrder, EmergencyMedicationAdministration,
     EmergencyBayCharge, EmergencyLabOrder, EmergencyLabResult,  EmergencyDiagnosis,
 )
-
+from decimal import Decimal
 
 class EmergencyBaySerializer(serializers.ModelSerializer):
     is_active = serializers.BooleanField(default=True)
@@ -101,6 +101,7 @@ class EmergencyProcedureSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "ordered_by", "invoice", "ordered_at", "completed_at"]
 
 
+
 class EmergencyMedicationOrderSerializer(serializers.ModelSerializer):
     medicine_name = serializers.CharField(source="medicine.name", read_only=True)
     ordered_by_name = serializers.CharField(source="ordered_by.get_full_name", read_only=True)
@@ -108,10 +109,19 @@ class EmergencyMedicationOrderSerializer(serializers.ModelSerializer):
     emergency_visit_number = serializers.CharField(source="emergency_visit.visit_number", read_only=True)
 
     unit_price = serializers.DecimalField(source="medicine.unit_price", max_digits=12, decimal_places=2, read_only=True)
+    # Writable: PATCH {"line_amount": 100} sets a custom total for the whole line,
+    # PATCH {"line_amount": null} goes back to unit price x quantity.
+    line_amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"),
+        required=False, allow_null=True,
+    )
     total_amount = serializers.SerializerMethodField()
     is_locked = serializers.SerializerMethodField()
 
     def get_total_amount(self, obj):
+        """Custom line amount if one was set, otherwise list price x quantity."""
+        if obj.line_amount is not None:
+            return str(obj.line_amount)
         return str(obj.medicine.unit_price * obj.quantity)
 
     def get_is_locked(self, obj):
@@ -121,9 +131,12 @@ class EmergencyMedicationOrderSerializer(serializers.ModelSerializer):
         model = EmergencyMedicationOrder
         fields = [
             "id", "emergency_visit", "emergency_visit_number", "patient_name", "medicine", "medicine_name",
-            "dosage", "route", "quantity", "is_active", "ordered_by", "ordered_by_name", "ordered_at", "unit_price", "total_amount", "is_locked"
+            "dosage", "route", "quantity", "is_active", "ordered_by", "ordered_by_name", "ordered_at",
+            "unit_price", "line_amount", "total_amount", "is_locked",
         ]
         read_only_fields = ["id", "ordered_by", "ordered_at"]
+
+
 
 class EmergencyMedicationAdministrationSerializer(serializers.ModelSerializer):
     medicine_name = serializers.CharField(source="medication_order.medicine.name", read_only=True)
@@ -156,10 +169,12 @@ class EmergencyLabResultSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "lab_order", "technologist", "completed_at"]
 
 
+
 class EmergencyLabOrderSerializer(serializers.ModelSerializer):
     test_name = serializers.CharField(source="test.name", read_only=True)
     test_code = serializers.CharField(source="test.code", read_only=True)
     test_price = serializers.DecimalField(source="test.price", max_digits=10, decimal_places=2, read_only=True)
+    amount = serializers.SerializerMethodField()
     patient_name = serializers.CharField(source="emergency_visit.patient.full_name", read_only=True)
     emergency_visit_number = serializers.CharField(source="emergency_visit.visit_number", read_only=True)
     ordered_by_name = serializers.CharField(source="ordered_by.get_full_name", read_only=True)
@@ -170,12 +185,16 @@ class EmergencyLabOrderSerializer(serializers.ModelSerializer):
         model = EmergencyLabOrder
         fields = [
             "id", "emergency_visit", "emergency_visit_number", "patient_name",
-            "test", "test_name", "test_code", "test_price",
+            "test", "test_name", "test_code", "test_price", "amount",
             "status", "is_urgent", "clinical_notes",
             "invoice", "invoice_status", "ordered_by", "ordered_by_name",
             "collected_at", "ordered_at", "result",
         ]
         read_only_fields = fields
+
+    def get_amount(self, obj):
+        """What the patient is actually billed: the invoice amount, falling back to the list price."""
+        return str(obj.invoice.amount) if obj.invoice_id else str(obj.test.price)
 
     def get_result(self, obj):
         result = getattr(obj, "result", None)
@@ -191,6 +210,8 @@ class EmergencyLabOrderSerializer(serializers.ModelSerializer):
             "result_file": file_url,
             "completed_at": result.completed_at,
         }
+
+    
 
 
 class OrderEmergencyLabSerializer(serializers.Serializer):

@@ -1,7 +1,7 @@
 {
   "model": "api.Medicine",
-  "exported_at": "2026-10-27T13:09:47.897919+00:00",
-  "count": 1374,
+  "exported_at": "2026-10-28T07:33:24.901779+00:00",
+  "count": 1382,
   "medicines": [
     {
       "id": "1c6b182b-a6ce-4f18-a6d5-30fe8870db15",
@@ -1309,6 +1309,21 @@
       "updated_at": "2026-10-26T11:43:01.227027+00:00"
     },
     {
+      "id": "57955ff3-34e5-4c7a-805b-08f4e87c7105",
+      "name": "Antiseptic , Analgesic , Astringet GEL 15g",
+      "generic_name": "",
+      "category": "",
+      "unit": "bottle",
+      "unit_price": "100.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-26T11:43:01.277870+00:00",
+      "updated_at": "2026-10-28T07:17:32.736066+00:00"
+    },
+    {
       "id": "3a2a2ecf-7803-4365-aa00-e8af92b31239",
       "name": "Antithymocyte globulin (ATG) (Equine) Injection 50mg/mL, 5mL vial",
       "generic_name": "",
@@ -2000,18 +2015,18 @@
     },
     {
       "id": "a850a4e9-842f-448e-bb45-79a3b9f1e2ed",
-      "name": "Benzoyl peroxide Gel 5% (30g)",
+      "name": "Benzoyl peroxide  BP Gel 5% (30g)",
       "generic_name": "",
       "category": "",
-      "unit": "bottle",
-      "unit_price": "0.00",
+      "unit": "cream",
+      "unit_price": "100.00",
       "insurance_price": null,
       "reorder_level": 5,
       "is_visible": true,
       "is_deleted": false,
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
-      "updated_at": "2026-10-26T11:43:01.236810+00:00"
+      "updated_at": "2026-10-28T07:00:08.993210+00:00"
     },
     {
       "id": "bbe75412-70dc-44e7-bdc2-3beed10715d6",
@@ -2105,18 +2120,33 @@
     },
     {
       "id": "77aa7284-cbe1-4efc-9d8e-8824cedbcd5d",
-      "name": "Betamethasone Ointment 0.1% (as valerate)",
+      "name": "Betamethasone Mediven cream 15gm",
       "generic_name": "",
       "category": "",
-      "unit": "pack",
-      "unit_price": "0.00",
+      "unit": "cream",
+      "unit_price": "350.00",
       "insurance_price": null,
       "reorder_level": 5,
       "is_visible": true,
       "is_deleted": false,
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
-      "updated_at": "2026-10-26T11:43:01.236810+00:00"
+      "updated_at": "2026-10-28T07:24:08.967050+00:00"
+    },
+    {
+      "id": "41cc4368-a1a5-4df2-a2b5-81ccd0670f5d",
+      "name": "Betason Betamethasone cream 15gm",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "200.00",
+      "insurance_price": null,
+      "reorder_level": 5,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-26T11:43:01.252632+00:00",
+      "updated_at": "2026-10-28T07:23:27.575175+00:00"
     },
     {
       "id": "513b1416-97b7-4d1b-a7a3-6641c966f79c",
@@ -2387,6 +2417,21 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
       "updated_at": "2026-10-26T11:43:01.236810+00:00"
+    },
+    {
+      "id": "d6454342-e972-4312-bd38-aa8e501bc1b3",
+      "name": "Broad spectrum anti-fungal, anti-bacterial 20g",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "350.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T06:58:28.902694+00:00",
+      "updated_at": "2026-10-28T06:58:28.902694+00:00"
     },
     {
       "id": "ebf5ea1c-adb8-4e6e-a616-60f28fb7ecf5",
@@ -3004,6 +3049,21 @@
       "updated_at": "2026-10-27T10:59:35.292024+00:00"
     },
     {
+      "id": "639c0763-2543-4ae9-8285-173a46870ff9",
+      "name": "Candid Cream 20gm",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "450.00",
+      "insurance_price": null,
+      "reorder_level": 5,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T06:56:08.230560+00:00",
+      "updated_at": "2026-10-28T06:56:08.230560+00:00"
+    },
+    {
       "id": "3afec6d1-d0f4-4a49-a1c9-582f46822ee5",
       "name": "Capecitabine Tablet 150mg 500mg",
       "generic_name": "",
@@ -3560,18 +3620,18 @@
     },
     {
       "id": "034dcc9e-8220-44c4-a663-4214df16c1b5",
-      "name": "Chlorhexidine Gel 7.1% (as digluconate) (20 g tube)",
+      "name": "Chlorhexidine Gel 7.1% (as dighiconate) 10gm",
       "generic_name": "",
       "category": "",
-      "unit": "pack",
-      "unit_price": "0.00",
+      "unit": "cream",
+      "unit_price": "350.00",
       "insurance_price": null,
       "reorder_level": 5,
       "is_visible": true,
       "is_deleted": false,
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.252632+00:00",
-      "updated_at": "2026-10-26T11:43:01.252632+00:00"
+      "updated_at": "2026-10-28T06:52:21.615185+00:00"
     },
     {
       "id": "31d6f56c-a289-4eac-94ab-bf5e08ff7d6a",
@@ -3737,6 +3797,21 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.284669+00:00",
       "updated_at": "2026-10-26T11:43:01.284669+00:00"
+    },
+    {
+      "id": "2c831689-c88c-424d-9138-e78e188c1ae5",
+      "name": "Cinchocaine Hydrochloride",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "100.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T07:10:43.261054+00:00",
+      "updated_at": "2026-10-28T07:10:43.261054+00:00"
     },
     {
       "id": "ad18d217-aaf5-4359-9f97-351f0e97cb9d",
@@ -4202,6 +4277,21 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.284669+00:00",
       "updated_at": "2026-10-26T15:16:53.243981+00:00"
+    },
+    {
+      "id": "1092d8ea-5157-4ef5-836c-1b9fe11cf334",
+      "name": "Clozole cream 20g",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "100.00",
+      "insurance_price": null,
+      "reorder_level": 5,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T06:45:49.167355+00:00",
+      "updated_at": "2026-10-28T06:45:49.167355+00:00"
     },
     {
       "id": "d5016f62-90b1-4db8-9814-6a7381726019",
@@ -7009,21 +7099,6 @@
       "updated_at": "2026-10-27T11:49:42.849705+00:00"
     },
     {
-      "id": "57955ff3-34e5-4c7a-805b-08f4e87c7105",
-      "name": "Faholo Antiseptic (Chlorhexidine / Cetrimide solution)",
-      "generic_name": "",
-      "category": "",
-      "unit": "bottle",
-      "unit_price": "0.00",
-      "insurance_price": null,
-      "reorder_level": 5,
-      "is_visible": true,
-      "is_deleted": false,
-      "deleted_at": null,
-      "created_at": "2026-10-26T11:43:01.277870+00:00",
-      "updated_at": "2026-10-26T11:43:01.277870+00:00"
-    },
-    {
       "id": "82e66046-082a-4a75-8a6c-8473173ebad1",
       "name": "Faholo Benzyl Benzoate Application 25% w/v (100ml)",
       "generic_name": "",
@@ -7352,6 +7427,21 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.281876+00:00",
       "updated_at": "2026-10-27T09:08:29.076881+00:00"
+    },
+    {
+      "id": "8e93064d-442e-4842-8dd0-e5a88387eee0",
+      "name": "Flaxine cream 15gm",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "200.00",
+      "insurance_price": null,
+      "reorder_level": 5,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T06:54:15.957409+00:00",
+      "updated_at": "2026-10-28T06:54:15.957409+00:00"
     },
     {
       "id": "cfd7ca95-966f-49bc-9c92-804b98b5116b",
@@ -7909,6 +7999,21 @@
       "updated_at": "2026-10-27T08:42:05.828252+00:00"
     },
     {
+      "id": "07822284-1944-4fc1-a712-b65066f70775",
+      "name": "Fumbact A 30gm",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "300.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T07:20:14.200975+00:00",
+      "updated_at": "2026-10-28T07:20:14.200975+00:00"
+    },
+    {
       "id": "05f2f55c-7dcf-4328-af15-09c9af3fae01",
       "name": "Furosemide Injection 10mg/mL (2mL amp)",
       "generic_name": "",
@@ -8359,6 +8464,21 @@
       "updated_at": "2026-10-27T11:08:46.318875+00:00"
     },
     {
+      "id": "3310198d-71fb-4f9e-a160-cf85525b9a25",
+      "name": "Glob B skin cream 15g",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "100.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-26T11:43:01.236810+00:00",
+      "updated_at": "2026-10-28T07:14:58.003897+00:00"
+    },
+    {
       "id": "a916e478-2631-4da4-a6d8-070981608f37",
       "name": "Glucagon injection 1mg/mL",
       "generic_name": "",
@@ -8642,6 +8762,21 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.252632+00:00",
       "updated_at": "2026-10-26T11:43:01.252632+00:00"
+    },
+    {
+      "id": "7687fa58-25d9-4979-8e12-51dc3608ec5e",
+      "name": "Grabacin 10gm",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "200.00",
+      "insurance_price": null,
+      "reorder_level": 5,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T06:47:28.915344+00:00",
+      "updated_at": "2026-10-28T06:47:28.915344+00:00"
     },
     {
       "id": "4b0ddfa7-19e9-4ac3-9067-114a949156e5",
@@ -9185,18 +9320,18 @@
     },
     {
       "id": "59f69425-99e1-4315-b97c-4cfb0a93943d",
-      "name": "Hydrocortisone Cream 1% (as acetate)",
+      "name": "Hydrocortisone Cream BP 1% 15g",
       "generic_name": "",
       "category": "",
-      "unit": "pack",
-      "unit_price": "0.00",
+      "unit": "cream",
+      "unit_price": "200.00",
       "insurance_price": null,
       "reorder_level": 5,
       "is_visible": true,
       "is_deleted": false,
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
-      "updated_at": "2026-10-26T11:43:01.236810+00:00"
+      "updated_at": "2026-10-28T07:02:48.398378+00:00"
     },
     {
       "id": "40b02a0d-b949-4b7b-811d-87e5fb722bd2",
@@ -9244,21 +9379,6 @@
       "updated_at": "2026-10-26T11:43:01.196328+00:00"
     },
     {
-      "id": "764e4e26-1183-49ba-811b-68bda37994ac",
-      "name": "Hydrocortisone PFI 100mg vial (as sodium succinate)",
-      "generic_name": "",
-      "category": "",
-      "unit": "pack",
-      "unit_price": "0.00",
-      "insurance_price": null,
-      "reorder_level": 5,
-      "is_visible": true,
-      "is_deleted": false,
-      "deleted_at": null,
-      "created_at": "2026-10-26T11:43:01.225025+00:00",
-      "updated_at": "2026-10-26T11:43:01.225025+00:00"
-    },
-    {
       "id": "5ac2afaf-df6f-44cb-9d11-f7da44c027fc",
       "name": "Hydrocortisone Tablet 5mg 20mg",
       "generic_name": "",
@@ -9272,6 +9392,21 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
       "updated_at": "2026-10-26T11:43:01.236810+00:00"
+    },
+    {
+      "id": "764e4e26-1183-49ba-811b-68bda37994ac",
+      "name": "Hydrocortisone pommade BP 1% 15g",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "100.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-26T11:43:01.225025+00:00",
+      "updated_at": "2026-10-28T07:06:50.762546+00:00"
     },
     {
       "id": "ca9b1fe0-4971-4523-a57c-6d5e3c432601",
@@ -12669,14 +12804,14 @@
       "generic_name": "",
       "category": "",
       "unit": "pack",
-      "unit_price": "0.00",
+      "unit_price": "250.00",
       "insurance_price": null,
       "reorder_level": 5,
       "is_visible": true,
       "is_deleted": false,
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
-      "updated_at": "2026-10-26T11:43:01.236810+00:00"
+      "updated_at": "2026-10-28T07:08:35.883496+00:00"
     },
     {
       "id": "9e993c7d-a75c-4b02-8618-6991b0a2b8dc",
@@ -13127,21 +13262,6 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.227027+00:00",
       "updated_at": "2026-10-26T11:43:01.227027+00:00"
-    },
-    {
-      "id": "41cc4368-a1a5-4df2-a2b5-81ccd0670f5d",
-      "name": "Neomycin + Betamethasone Solution (nasal drops) 0.5% (as sulphate) + (0.1% as sodium phosphate)",
-      "generic_name": "",
-      "category": "",
-      "unit": "bottle",
-      "unit_price": "0.00",
-      "insurance_price": null,
-      "reorder_level": 5,
-      "is_visible": true,
-      "is_deleted": false,
-      "deleted_at": null,
-      "created_at": "2026-10-26T11:43:01.252632+00:00",
-      "updated_at": "2026-10-26T11:43:01.252632+00:00"
     },
     {
       "id": "986dd64f-704a-4437-a2f3-0dcedd5b713f",
@@ -16984,6 +17104,21 @@
       "updated_at": "2026-10-26T11:43:01.236810+00:00"
     },
     {
+      "id": "6c0d82ee-4bab-4321-8bf0-18da22b560d0",
+      "name": "Scabion cream 20gm",
+      "generic_name": "",
+      "category": "",
+      "unit": "cream",
+      "unit_price": "450.00",
+      "insurance_price": null,
+      "reorder_level": 1,
+      "is_visible": true,
+      "is_deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-10-28T07:18:55.555937+00:00",
+      "updated_at": "2026-10-28T07:18:55.555937+00:00"
+    },
+    {
       "id": "d3741685-32f1-414b-b3ec-198540cbea51",
       "name": "Schizoral-15",
       "generic_name": "",
@@ -18500,18 +18635,18 @@
     },
     {
       "id": "3f7f1a67-3c6f-47f6-a7b5-f5f2119827fb",
-      "name": "Tetracycline Eye ointment 1% (as HCl)",
+      "name": "Tetracycline Hdrochloride ophthalmic ointment USP 1% 3.5gm",
       "generic_name": "",
       "category": "",
-      "unit": "pack",
-      "unit_price": "0.00",
+      "unit": "cream",
+      "unit_price": "100.00",
       "insurance_price": null,
       "reorder_level": 5,
       "is_visible": true,
       "is_deleted": false,
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.236810+00:00",
-      "updated_at": "2026-10-26T11:43:01.236810+00:00"
+      "updated_at": "2026-10-28T06:50:05.191842+00:00"
     },
     {
       "id": "6efb1bea-10f8-4548-8630-67f733b079f6",
@@ -19112,21 +19247,6 @@
       "deleted_at": null,
       "created_at": "2026-10-26T11:43:01.223021+00:00",
       "updated_at": "2026-10-26T11:43:01.223021+00:00"
-    },
-    {
-      "id": "3310198d-71fb-4f9e-a160-cf85525b9a25",
-      "name": "Tretinoin Cream 0.05%",
-      "generic_name": "",
-      "category": "",
-      "unit": "pack",
-      "unit_price": "0.00",
-      "insurance_price": null,
-      "reorder_level": 5,
-      "is_visible": true,
-      "is_deleted": false,
-      "deleted_at": null,
-      "created_at": "2026-10-26T11:43:01.236810+00:00",
-      "updated_at": "2026-10-26T11:43:01.236810+00:00"
     },
     {
       "id": "36360685-647b-4a42-91c3-4908266feaba",

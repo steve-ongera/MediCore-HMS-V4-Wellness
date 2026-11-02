@@ -4,19 +4,53 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import QRCode from "qrcode"; // npm install qrcode
 import { toast } from "../../context/ToastContext";
-import { getPatients, getOutstandingInvoicesForPatient, createBulkPayment } from "../../services/api";
+import {
+  getPatients,
+  getOutstandingInvoicesForPatient,
+  createBulkPayment,
+  adjustInvoiceAmount,
+  cancelInvoice,
+  addInvoiceCharge,
+} from "../../services/api";
 import PatientSearch from "../../components/PatientSearch";
+import Modal from "../../components/Modal";
 import { formatCurrency, formatDate } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
+// To use a different image on the right, import it here, e.g.:
+// import clinicLogo from "../../assets/clinic-logo.png";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// Types a manually added charge can be billed under.
+const CHARGE_TYPES = [
+  { value: "PROCEDURE", label: "Procedure" },
+  { value: "CONSULTATION", label: "Consultation" },
+  { value: "LAB", label: "Laboratory" },
+  { value: "RADIOLOGY", label: "Radiology" },
+  { value: "PHARMACY", label: "Pharmacy" },
+  { value: "INPATIENT", label: "Inpatient" },
+  { value: "EMERGENCY", label: "Emergency" },
+  { value: "MCH", label: "Maternal & Child Health" },
+];
+
+// Max patients listed when the search box is empty (click-to-browse mode).
+// Keep in sync with BROWSE_LIMIT in PatientSearch.jsx.
+const BROWSE_LIMIT = 200;
 
 // Deliberately branch-scoped — getPatients() hits the branch-scoped list
 // action, and that's intentional here: a bulk payment can only ever settle
 // invoices already raised at THIS branch, so there's no reason to search
 // across branches the way patient registration or visit/admission search does.
-const branchPatientSearch = async (query) => {
-  const data = await getPatients({ search: query });
+//
+// Two modes:
+//   * typed text -> filters by name / phone / hospital number
+//   * empty box  -> click-to-browse: the first BROWSE_LIMIT patients A-Z,
+//                   which then narrow down as the cashier types.
+const branchPatientSearch = async (query = "") => {
+  const q = (query || "").trim();
+  const data = await getPatients(
+    q ? { search: q } : { ordering: "full_name", page_size: BROWSE_LIMIT }
+  );
   return data.results ?? data;
 };
 
@@ -25,11 +59,19 @@ const branchPatientSearch = async (query) => {
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
+  subtitle: "(Kwa Dr. Gordon)", // shown under the clinic name ("" to hide)
   addressLine1: "P.O BOX 80700, MOMBASA",
   addressLine2: "Tel: +254 700 000 000  |  Email: gordon21owens@yahoo.com",
   motto: "YOUR HEALTH, OUR PRIORITY",
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicorehmis.com)",
+};
+
+// PDF header logos: one at the far left, one at the far right.
+// Both use the same image for now. Point `right` at a second import to change it.
+const BL_LOGOS = {
+  left: medicoreLogo,
+  right: medicoreLogo, // e.g. clinicLogo
 };
 
 const BL_NAVY = [31, 56, 100];
@@ -98,53 +140,70 @@ const buildBillPdf = async (bill) => {
     `Code: ${bill.verifyCode}`,
   ].join("\n");
 
-  const [base64Logo, base64Qr] = await Promise.all([
-    getImageBase64(medicoreLogo),
+  const [base64LogoLeft, base64LogoRight, base64Qr] = await Promise.all([
+    getImageBase64(BL_LOGOS.left),
+    getImageBase64(BL_LOGOS.right),
     QRCode.toDataURL(qrText, { margin: 1, width: 300, errorCorrectionLevel: "M" }),
   ]);
 
-  // --- Header ---
-  if (base64Logo) {
-    const props = doc.getImageProperties(base64Logo);
+  // --- Header: logo at the far LEFT, logo at the far RIGHT,
+  //     clinic details centred between them ---
+  const LOGO_TOP = 6;
+  const LOGO_MAX_H = 13;
+  const LOGO_MAX_W = 22; // kept narrow so the centred text never runs under a logo
+
+  const drawLogo = (base64, side) => {
+    if (!base64) return;
+    const props = doc.getImageProperties(base64);
     const ratio = props.width / props.height || 1;
-    const maxH = 13;
-    const maxW = 28;
-    let drawW = maxH * ratio;
-    let drawH = maxH;
-    if (drawW > maxW) {
-      drawW = maxW;
+    let drawW = LOGO_MAX_H * ratio;
+    let drawH = LOGO_MAX_H;
+    if (drawW > LOGO_MAX_W) {
+      drawW = LOGO_MAX_W;
       drawH = drawW / ratio;
     }
-    doc.addImage(base64Logo, "PNG", marginX, 6 + (maxH - drawH) / 2, drawW, drawH);
-  }
+    const x = side === "left" ? marginX : pageWidth - marginX - drawW;
+    const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
+    doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
+  };
+
+  drawLogo(base64LogoLeft, "left");
+  drawLogo(base64LogoRight, "right");
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(14);
+  doc.setFontSize(13);
   doc.setTextColor(...BL_NAVY);
-  doc.text(CLINIC.name, pageWidth / 2, 12, { align: "center" });
+  doc.text(CLINIC.name, pageWidth / 2, 11, { align: "center" });
+
+  if (CLINIC.subtitle) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(...BL_NAVY);
+    doc.text(CLINIC.subtitle, pageWidth / 2, 15, { align: "center" });
+  }
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6.5);
   doc.setTextColor(...BL_BLACK);
-  doc.text(CLINIC.addressLine1, pageWidth / 2, 16.5, { align: "center" });
-  doc.text(CLINIC.addressLine2, pageWidth / 2, 19.5, { align: "center" });
+  doc.text(CLINIC.addressLine1, pageWidth / 2, 18.5, { align: "center" });
+  doc.text(CLINIC.addressLine2, pageWidth / 2, 21.5, { align: "center" });
 
   if (CLINIC.motto) {
     doc.setFont("helvetica", "italic");
     doc.setFontSize(6.5);
     doc.setTextColor(110, 110, 110);
-    doc.text(CLINIC.motto, pageWidth / 2, 22.8, { align: "center" });
+    doc.text(CLINIC.motto, pageWidth / 2, 24.5, { align: "center" });
   }
 
   doc.setDrawColor(...BL_NAVY);
   doc.setLineWidth(0.6);
-  doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
+  doc.line(marginX, 26.8, pageWidth - marginX, 26.8);
 
   // --- Title ---
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9.5);
   doc.setTextColor(...BL_NAVY);
-  doc.text("PATIENT BILL / STATEMENT OF ACCOUNT", pageWidth / 2, 31, { align: "center" });
+  doc.text("PATIENT BILL / STATEMENT OF ACCOUNT", pageWidth / 2, 31.5, { align: "center" });
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
@@ -356,6 +415,24 @@ export default function BulkPayment() {
   const [approvalApplied, setApprovalApplied] = useState(false);
   const [approvalAutoApplied, setApprovalAutoApplied] = useState(false);
 
+  // ---- Invoice management: edit amount / delete / add a charge ---------------
+  const [editInv, setEditInv] = useState(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editReason, setEditReason] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  const [deleteInv, setDeleteInv] = useState(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteSaving, setDeleteSaving] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [addForm, setAddForm] = useState({ description: "", amount: "", source_type: "PROCEDURE", reason: "" });
+  const [addSaving, setAddSaving] = useState(false);
+  const [addError, setAddError] = useState("");
+
   const resetPaymentFields = () => {
     setAmount("");
     setDiscount("");
@@ -364,6 +441,16 @@ export default function BulkPayment() {
     setReferenceNumber("");
     setApprovalApplied(false);
     setApprovalAutoApplied(false);
+  };
+
+  // Reloads the patient's outstanding invoices (after a payment or an invoice change).
+  // Anything ticked that no longer exists (deleted / now fully paid) is un-ticked.
+  const refreshInvoices = async (patientId) => {
+    const data = await getOutstandingInvoicesForPatient(patientId);
+    setInvoices(data.invoices);
+    setApprovals(data.adjustment_approvals || []);
+    setSelectedInvoiceIds((prev) => prev.filter((id) => data.invoices.some((inv) => inv.id === id)));
+    return data;
   };
 
   // Called by <PatientSearch /> when a patient is picked.
@@ -457,6 +544,119 @@ export default function BulkPayment() {
     }
   };
 
+  // ---- Edit an invoice's amount -----------------------------------------------
+  const openEdit = (inv) => {
+    setEditInv(inv);
+    setEditAmount(String(Number(inv.amount)));
+    setEditDesc(inv.description || "");
+    setEditReason("");
+    setEditError("");
+  };
+
+  const submitEdit = async () => {
+    if (!editInv) return;
+    const newAmount = round2(parseFloat(editAmount));
+    const paid = Number(editInv.amount_paid) || 0;
+    if (!(newAmount > 0)) {
+      setEditError("Enter an amount greater than 0. To remove the invoice completely, use Delete.");
+      return;
+    }
+    if (newAmount < paid) {
+      setEditError(`KES ${paid} has already been paid on this invoice, so the amount can't be lower than that.`);
+      return;
+    }
+    if (!editReason.trim()) {
+      setEditError("Please give a reason for the change.");
+      return;
+    }
+    setEditSaving(true);
+    setEditError("");
+    try {
+      await adjustInvoiceAmount(editInv.id, {
+        amount: newAmount,
+        description: editDesc.trim(),
+        reason: editReason.trim(),
+      });
+      await refreshInvoices(selectedPatient.id);
+      toast.success(`${editInv.invoice_number} updated to ${formatCurrency(newAmount)}`);
+      setEditInv(null);
+    } catch (err) {
+      setEditError(err.message || "Failed to update the invoice");
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  // ---- Delete (cancel) an invoice -----------------------------------------------
+  const openDelete = (inv) => {
+    setDeleteInv(inv);
+    setDeleteReason("");
+    setDeleteError("");
+  };
+
+  const submitDelete = async () => {
+    if (!deleteInv) return;
+    if (!deleteReason.trim()) {
+      setDeleteError("Please give a reason for deleting this invoice.");
+      return;
+    }
+    setDeleteSaving(true);
+    setDeleteError("");
+    try {
+      await cancelInvoice(deleteInv.id, { reason: deleteReason.trim() });
+      await refreshInvoices(selectedPatient.id);
+      toast.success(`${deleteInv.invoice_number} deleted`);
+      setDeleteInv(null);
+    } catch (err) {
+      setDeleteError(err.message || "Failed to delete the invoice");
+    } finally {
+      setDeleteSaving(false);
+    }
+  };
+
+  // ---- Add a charge that was never billed -----------------------------------------
+  const openAdd = () => {
+    setAddForm({ description: "", amount: "", source_type: "PROCEDURE", reason: "" });
+    setAddError("");
+    setAddOpen(true);
+  };
+
+  const submitAdd = async () => {
+    const amt = round2(parseFloat(addForm.amount));
+    if (!addForm.description.trim()) {
+      setAddError("Describe what is being billed.");
+      return;
+    }
+    if (!(amt > 0)) {
+      setAddError("Enter an amount greater than 0.");
+      return;
+    }
+    if (!addForm.reason.trim()) {
+      setAddError("Please give a reason for adding this charge.");
+      return;
+    }
+    setAddSaving(true);
+    setAddError("");
+    try {
+      const created = await addInvoiceCharge({
+        patient: selectedPatient.id,
+        description: addForm.description.trim(),
+        amount: amt,
+        source_type: addForm.source_type,
+        reason: addForm.reason.trim(),
+      });
+      await refreshInvoices(selectedPatient.id);
+      // Tick the new invoice so it is ready to be paid.
+      setSelectedInvoiceIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
+      toast.success(`${created.invoice_number} added: ${formatCurrency(amt)}`);
+      setAddOpen(false);
+    } catch (err) {
+      setAddError(err.message || "Failed to add the charge");
+    } finally {
+      setAddSaving(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
@@ -504,6 +704,8 @@ export default function BulkPayment() {
     } catch (err) { setError(err.message); } finally { setSubmitting(false); }
   };
 
+  const editPaid = editInv ? Number(editInv.amount_paid) || 0 : 0;
+
   return (
     <>
       <div className="page-header">
@@ -539,8 +741,9 @@ export default function BulkPayment() {
           <div className="card-body">
             <PatientSearch
               label="Search Patient"
-              placeholder="Search by name / phone / hospital number"
+              placeholder="Click to browse, or type name / phone / hospital number"
               searchFn={branchPatientSearch}
+              minChars={0}
               showFollowUp={false}
               showSelectedCard={false}
               onSelect={selectPatient}
@@ -589,10 +792,13 @@ export default function BulkPayment() {
                 <i className="bi bi-receipt  me-1"></i>
                 <h5 className="card-title" style={{ marginBottom: 0 }}>Step 2: Select Invoices to Pay</h5>
               </div>
-              <div>
+              <div className="flex items-center gap-3 flex-wrap">
                 <span className="text-tertiary text-sm">
                   {invoices.length} invoice{invoices.length !== 1 ? "s" : ""} outstanding
                 </span>
+                <button type="button" className="btn btn-outline-primary btn-sm" onClick={openAdd}>
+                  <i className="bi bi-plus-lg me-1"></i> Add Charge
+                </button>
               </div>
             </div>
             <div className="card-body">
@@ -607,7 +813,9 @@ export default function BulkPayment() {
                     <i className="bi bi-receipt"></i>
                   </div>
                   <h3 className="empty-state__title">No outstanding invoices</h3>
-                  <p className="empty-state__desc">This patient has no outstanding balance at your branch.</p>
+                  <p className="empty-state__desc">
+                    This patient has no outstanding balance at your branch. Use "Add Charge" if something still needs to be billed.
+                  </p>
                 </div>
               ) : (
                 <>
@@ -642,7 +850,9 @@ export default function BulkPayment() {
                           <th>Description</th>
                           <th>Type</th>
                           <th>Date</th>
+                          <th className="cell-numeric">Amount</th>
                           <th className="cell-numeric">Balance</th>
+                          <th></th>
                         </tr>
                       </thead>
                       <tbody>
@@ -663,7 +873,28 @@ export default function BulkPayment() {
                               <span className="tag">{inv.source_type}</span>
                             </td>
                             <td>{formatDate(inv.created_at)}</td>
+                            <td className="cell-numeric">{formatCurrency(inv.amount)}</td>
                             <td className="cell-numeric">{formatCurrency(inv.balance)}</td>
+                            <td>
+                              <div className="flex gap-1 justify-end" style={{ whiteSpace: "nowrap" }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-outline-primary"
+                                  title="Change the amount (e.g. 1,000 to 1,200)"
+                                  onClick={() => openEdit(inv)}
+                                >
+                                  <i className="bi bi-pencil me-1"></i> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-outline-danger"
+                                  title="Delete this invoice"
+                                  onClick={() => openDelete(inv)}
+                                >
+                                  <i className="bi bi-trash me-1"></i> Delete
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -1016,6 +1247,183 @@ export default function BulkPayment() {
           </div>
         </div>
       )}
+
+      {/* ---- Edit invoice amount ---- */}
+      <Modal
+        show={!!editInv}
+        onClose={() => !editSaving && setEditInv(null)}
+        title={editInv ? `Edit ${editInv.invoice_number}` : "Edit invoice"}
+        size="modal-md"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setEditInv(null)} disabled={editSaving}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={submitEdit} disabled={editSaving}>
+              {editSaving ? "Saving..." : "Save change"}
+            </button>
+          </>
+        }
+      >
+        {editInv && (
+          <>
+            {editError && <div className="field-error" style={{ marginBottom: "var(--space-3)" }}>{editError}</div>}
+            <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
+              Currently {formatCurrency(editInv.amount)}
+              {editPaid > 0 && <> · already paid {formatCurrency(editPaid)} (the new amount can't be lower than this)</>}
+            </div>
+            <div className="field">
+              <label className="field-label">Description</label>
+              <input className="input" maxLength={255} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
+            </div>
+            <div className="field">
+              <label className="field-label">New amount (KES) <span className="required">*</span></label>
+              <input
+                type="number"
+                className="input"
+                min={editPaid || 0}
+                step="0.01"
+                value={editAmount}
+                onChange={(e) => setEditAmount(e.target.value)}
+                onFocus={(e) => e.target.select()}
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label className="field-label">Reason for the change <span className="required">*</span></label>
+              <input
+                className="input"
+                maxLength={255}
+                placeholder="e.g. Rate was entered wrongly / extra time not billed"
+                value={editReason}
+                onChange={(e) => setEditReason(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+      </Modal>
+
+      {/* ---- Delete invoice ---- */}
+      <Modal
+        show={!!deleteInv}
+        onClose={() => !deleteSaving && setDeleteInv(null)}
+        title={deleteInv ? `Delete ${deleteInv.invoice_number}?` : "Delete invoice"}
+        size="modal-md"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDeleteInv(null)} disabled={deleteSaving}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={submitDelete}
+              disabled={deleteSaving || (deleteInv && Number(deleteInv.amount_paid) > 0)}
+            >
+              {deleteSaving ? "Deleting..." : "Delete invoice"}
+            </button>
+          </>
+        }
+      >
+        {deleteInv && (
+          <>
+            {deleteError && <div className="field-error" style={{ marginBottom: "var(--space-3)" }}>{deleteError}</div>}
+            <p style={{ marginTop: 0 }}>
+              <strong>{deleteInv.description}</strong>
+              <br />
+              <span className="text-muted">{formatCurrency(deleteInv.amount)}</span>
+            </p>
+            {Number(deleteInv.amount_paid) > 0 ? (
+              <div className="field-error">
+                {formatCurrency(deleteInv.amount_paid)} has already been paid on this invoice. Refund the payment first, then delete it.
+              </div>
+            ) : (
+              <>
+                <p className="text-sm text-muted">
+                  The invoice will be removed from the patient's bill. A record of who deleted it and why is kept.
+                </p>
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label className="field-label">Reason <span className="required">*</span></label>
+                  <input
+                    className="input"
+                    maxLength={255}
+                    placeholder="e.g. Billed twice / patient was not served"
+                    value={deleteReason}
+                    onChange={(e) => setDeleteReason(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </Modal>
+
+      {/* ---- Add a charge ---- */}
+      <Modal
+        show={addOpen}
+        onClose={() => !addSaving && setAddOpen(false)}
+        title="Add charge"
+        size="modal-md"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setAddOpen(false)} disabled={addSaving}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={submitAdd} disabled={addSaving}>
+              {addSaving ? "Adding..." : "Add charge"}
+            </button>
+          </>
+        }
+      >
+        {addError && <div className="field-error" style={{ marginBottom: "var(--space-3)" }}>{addError}</div>}
+        <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
+          Bill something that was missed for {selectedPatient?.full_name}. It is added as a new invoice you can pay straight away.
+        </div>
+        <div className="field">
+          <label className="field-label">What is being billed? <span className="required">*</span></label>
+          <input
+            className="input"
+            maxLength={255}
+            placeholder="e.g. Wound dressing"
+            value={addForm.description}
+            onChange={(e) => setAddForm((f) => ({ ...f, description: e.target.value }))}
+          />
+        </div>
+        <div className="field-row">
+          <div className="field" style={{ flex: 1 }}>
+            <label className="field-label">Amount (KES) <span className="required">*</span></label>
+            <input
+              type="number"
+              className="input"
+              min="0.01"
+              step="0.01"
+              value={addForm.amount}
+              onChange={(e) => setAddForm((f) => ({ ...f, amount: e.target.value }))}
+            />
+          </div>
+          <div className="field" style={{ flex: 1 }}>
+            <label className="field-label">Type</label>
+            <select
+              className="select"
+              value={addForm.source_type}
+              onChange={(e) => setAddForm((f) => ({ ...f, source_type: e.target.value }))}
+            >
+              {CHARGE_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>{t.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label className="field-label">Reason <span className="required">*</span></label>
+          <input
+            className="input"
+            maxLength={255}
+            placeholder="e.g. Procedure done but not billed at the time"
+            value={addForm.reason}
+            onChange={(e) => setAddForm((f) => ({ ...f, reason: e.target.value }))}
+          />
+        </div>
+      </Modal>
     </>
   );
 }

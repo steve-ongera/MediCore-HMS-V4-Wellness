@@ -8,9 +8,11 @@ import MedicineSearch, {
   MedicineAddModal,
   useCanEditMedicine,
 } from "../../components/MedicineSearch";
-import { searchMedicines, createOTCSale } from "../../services/api";
+import { searchMedicines, createOTCSale, getOTCSales, amendOTCSale } from "../../services/api";
 import { formatDateTime } from "../../utils/formatters";
 import logoImage from "../../assets/logo.png";
+// To use a different image on the right, import it here, e.g.:
+// import clinicLogo from "../../assets/clinic-logo.png";
 
 const PAYMENT_METHODS = [
   { value: "CASH", label: "Cash" },
@@ -34,15 +36,54 @@ const UNIT_ICONS = {
 const iconForUnit = (unit) => UNIT_ICONS[(unit || "").toLowerCase()] || "bi-capsule";
 
 // ---------------------------------------------------------------------------
+// Editable cart amounts
+// The cashier may overwrite the amount of any cart line (e.g. 6 x A.P.C
+// tablets: KES 60 -> KES 100). `customAmount` holds that typed LINE TOTAL as a
+// string; when it is undefined the normal list price (unit_price x quantity)
+// is used.
+// ---------------------------------------------------------------------------
+const listAmountOf = (item) => Number(item.medicine.unit_price) * item.quantity;
+
+const hasCustomAmount = (item) => item.customAmount !== undefined && item.customAmount !== null;
+
+const lineAmountOf = (item) => {
+  if (!hasCustomAmount(item)) return listAmountOf(item);
+  const n = Number(item.customAmount);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+};
+
+// A custom amount that is empty or not a valid non-negative number.
+const isInvalidCustomAmount = (item) =>
+  hasCustomAmount(item) &&
+  (String(item.customAmount).trim() === "" || !(Number(item.customAmount) >= 0));
+
+// Change a line's quantity. If the cashier edited the amount, keep the edited
+// per-unit price (6 for KES 100 -> 7 for KES 116.67) instead of snapping back.
+const withQuantity = (item, quantity) => {
+  if (!hasCustomAmount(item)) return { ...item, quantity };
+  if (String(item.customAmount).trim() === "") return { ...item, quantity };
+  const perUnit = lineAmountOf(item) / item.quantity;
+  return { ...item, quantity, customAmount: String(Math.round(perUnit * quantity * 100) / 100) };
+};
+
+// ---------------------------------------------------------------------------
 // RECEIPT PDF — EDIT THESE: clinic details shown on the receipt header/footer
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
+  subtitle: "(Kwa Dr. Gordon)", // shown under the clinic name ("" to hide)
   addressLine1: "P.O BOX 80700, MOMBASA", // <-- your P.O. Box + address
   addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com", // <-- phone + email
   motto: "YOUR HEALTH, OUR PRIORITY", // <-- motto ("" to hide)
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)", // ("" to hide)
+};
+
+// PDF header logos: one at the far left, one at the far right.
+// Both use the same image for now. Point `right` at a second import to change it.
+const RC_LOGOS = {
+  left: logoImage,
+  right: logoImage, // e.g. clinicLogo
 };
 
 const RC_NAVY = [31, 56, 100];
@@ -85,40 +126,71 @@ async function buildReceiptPdf(sale) {
   const marginX = 10;
   const year = new Date().getFullYear();
 
-  const [base64Logo, base64Qr] = await Promise.all([getImageBase64(logoImage), getImageBase64(sale.qr_code)]);
+  const [base64LogoLeft, base64LogoRight, base64Qr] = await Promise.all([
+    getImageBase64(RC_LOGOS.left),
+    getImageBase64(RC_LOGOS.right),
+    getImageBase64(sale.qr_code),
+  ]);
 
-  // --- Header: logo left, clinic details centred ---
-  if (base64Logo) {
-    const props = doc.getImageProperties(base64Logo);
+  // --- Header: logo at the far LEFT, logo at the far RIGHT,
+  //     clinic details centred between them ---
+  const LOGO_TOP = 6;
+  const LOGO_MAX_H = 13;
+  const LOGO_MAX_W = 22; // kept narrow so the centred text never runs under a logo
+
+  const drawLogo = (base64, side) => {
+    if (!base64) return;
+    const props = doc.getImageProperties(base64);
     const ratio = props.width / props.height || 1;
-    const maxH = 13;
-    const maxW = 28;
-    let drawW = maxH * ratio;
-    let drawH = maxH;
-    if (drawW > maxW) {
-      drawW = maxW;
+    let drawW = LOGO_MAX_H * ratio;
+    let drawH = LOGO_MAX_H;
+    if (drawW > LOGO_MAX_W) {
+      drawW = LOGO_MAX_W;
       drawH = drawW / ratio;
     }
-    doc.addImage(base64Logo, "PNG", marginX, 6 + (maxH - drawH) / 2, drawW, drawH);
-  }
+    const x = side === "left" ? marginX : pageWidth - marginX - drawW;
+    const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
+    doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
+  };
+
+  drawLogo(base64LogoLeft, "left");
+  drawLogo(base64LogoRight, "right");
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(14);
+  doc.setFontSize(13);
   doc.setTextColor(...RC_NAVY);
-  doc.text(CLINIC.name, pageWidth / 2, 12, { align: "center" });
+  doc.text(CLINIC.name, pageWidth / 2, 11, { align: "center" });
+
+  if (CLINIC.subtitle) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(...RC_NAVY);
+    doc.text(CLINIC.subtitle, pageWidth / 2, 15, { align: "center" });
+  }
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6.5);
   doc.setTextColor(...RC_BLACK);
-  doc.text(CLINIC.addressLine1, pageWidth / 2, 16.5, { align: "center" });
-  doc.text(CLINIC.addressLine2, pageWidth / 2, 19.5, { align: "center" });
+  doc.text(CLINIC.addressLine1, pageWidth / 2, 18.5, { align: "center" });
+  doc.text(CLINIC.addressLine2, pageWidth / 2, 21.5, { align: "center" });
 
   if (CLINIC.motto) {
     doc.setFont("helvetica", "italic");
     doc.setFontSize(6.5);
     doc.setTextColor(110, 110, 110);
-    doc.text(CLINIC.motto, pageWidth / 2, 22.8, { align: "center" });
+    doc.text(CLINIC.motto, pageWidth / 2, 24.5, { align: "center" });
   }
+
+  doc.setDrawColor(...RC_NAVY);
+  doc.setLineWidth(0.6);
+  doc.line(marginX, 26.8, pageWidth - marginX, 26.8);
+
+  // --- Title (generated date sits on the right of the title row,
+  //     because the top-right corner is now taken by the logo) ---
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...RC_NAVY);
+  doc.text(sale.amended_at ? "CORRECTED SALES RECEIPT" : "OFFICIAL SALES RECEIPT", pageWidth / 2, 31.5, { align: "center" });
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(5.5);
@@ -126,19 +198,9 @@ async function buildReceiptPdf(sale) {
   doc.text(
     `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
     pageWidth - marginX,
-    8.5,
+    31.5,
     { align: "right" }
   );
-
-  doc.setDrawColor(...RC_NAVY);
-  doc.setLineWidth(0.6);
-  doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
-
-  // --- Title ---
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...RC_NAVY);
-  doc.text("OFFICIAL SALES RECEIPT", pageWidth / 2, 31, { align: "center" });
 
   // --- Receipt no + date ---
   doc.setFont("helvetica", "normal");
@@ -334,13 +396,13 @@ async function buildReceiptPdf(sale) {
 }
 
 // Save the receipt as a PDF file
-async function downloadReceiptPdf(sale) {
+export async function downloadReceiptPdf(sale) {
   const doc = await buildReceiptPdf(sale);
   doc.save(`receipt_${sale.sale_number}.pdf`);
 }
 
 // Print the exact same PDF (hidden iframe, falls back to opening a tab)
-async function printReceiptPdf(sale) {
+export async function printReceiptPdf(sale) {
   const doc = await buildReceiptPdf(sale);
   const blobUrl = URL.createObjectURL(doc.output("blob"));
 
@@ -420,30 +482,49 @@ function WalkInSaleStyles() {
         opacity: 0.45;
         cursor: not-allowed;
       }
-      .wis-catalog__edit {
+      .wis-catalog__card.is-in-cart {
+        border-color: var(--brand, #2563eb);
+        box-shadow: 0 0 0 1px var(--brand, #2563eb) inset;
+      }
+      .wis-catalog__qty {
         position: absolute;
         top: 6px;
-        right: 6px;
-        width: 24px;
-        height: 24px;
+        left: 6px;
+        min-width: 22px;
+        height: 22px;
+        padding: 0 6px;
         display: grid;
         place-items: center;
-        border: 1px solid var(--border-default);
-        border-radius: var(--radius-md);
-        background: var(--surface, #fff);
-        color: var(--text-secondary);
-        font-size: 0.7rem;
+        border-radius: 999px;
+        background: var(--brand, #2563eb);
+        color: #fff;
+        font-size: 0.75rem;
+        font-weight: 700;
+        line-height: 1;
+        pointer-events: none;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+      }
+      /* Underlined "Edit" text link (catalog card + cart row) */
+      .wis-link-edit {
+        background: none;
+        border: none;
+        padding: 0;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--brand, #2563eb);
+        text-decoration: underline;
         cursor: pointer;
-        opacity: 0;
-        transition: opacity var(--duration-fast) var(--ease-standard);
       }
-      .wis-catalog__item:hover .wis-catalog__edit,
-      .wis-catalog__edit:focus-visible {
-        opacity: 1;
+      .wis-link-edit:hover {
+        opacity: 0.75;
       }
-      @media (hover: none) {
-        .wis-catalog__edit { opacity: 1; }
+      .wis-catalog__edit {
+        position: absolute;
+        top: 8px;
+        right: 10px;
+        z-index: 1;
       }
+
       .wis-catalog__icon {
         width: 36px;
         height: 36px;
@@ -511,6 +592,63 @@ function WalkInSaleStyles() {
         color: var(--text-primary);
       }
 
+      /* Editable line amount in the cart */
+      .wis-cart-row__controls {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+      }
+      .wis-amount {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .wis-amount__label {
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      .wis-amount__input {
+        width: 84px;
+        height: 28px;
+        padding: 0 6px;
+        font-size: 12px;
+        font-family: var(--font-mono);
+      }
+      .wis-amount__input.is-custom {
+        border-color: var(--brand, #2563eb);
+      }
+      .wis-amount__input.is-invalid {
+        border-color: var(--danger-strong, #b91c1c);
+      }
+      .wis-amount__reset {
+        background: none;
+        border: none;
+        cursor: pointer;
+        color: var(--text-secondary);
+        padding: 2px;
+      }
+      .wis-cart-row__name {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+      }
+      .wis-cart-row__stock {
+        font-size: 11px;
+        color: var(--text-secondary);
+        margin-top: 2px;
+      }
+      .wis-cart-row__stock.is-over {
+        color: var(--danger-strong, #b91c1c);
+        font-weight: 600;
+      }
+      .wis-amount__hint {
+        font-size: 11px;
+        color: var(--text-secondary);
+        margin-top: 2px;
+      }
+
       .wis-summary-line {
         display: flex;
         align-items: center;
@@ -527,7 +665,716 @@ function WalkInSaleStyles() {
         font-size: var(--fs-md);
         color: var(--text-primary);
       }
+
+      /* ---- Mobile-only pieces are hidden on laptops/desktops ---- */
+      .wis-bar,
+      .wis-backdrop,
+      .wis-sheet-header {
+        display: none;
+      }
+
+      /* ================================================================
+         MOBILE / TABLET (<= 900px)
+         - catalog is a 2-column tap grid; each tapped item shows a quantity badge
+         - a sticky bar at the bottom always shows items + total (no scrolling)
+         - cart + checkout slide up as a bottom sheet
+         ================================================================ */
+      @keyframes wis-bump {
+        0% { transform: scale(1); }
+        40% { transform: scale(1.35); }
+        100% { transform: scale(1); }
+      }
+
+      @media (max-width: 900px) {
+        .wis-root {
+          padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+        }
+
+        /* Bigger touch-friendly inputs (16px stops iOS zooming on focus) */
+        .wis-root .input,
+        .wis-root .select,
+        .wis-root .textarea,
+        .wis-root input[type="text"],
+        .wis-root input[type="number"],
+        .wis-root input[type="search"] {
+          font-size: 16px;
+          min-height: 44px;
+        }
+
+        .wis-root .page-header {
+          flex-wrap: wrap;
+          gap: var(--space-2);
+        }
+
+        /* Catalog: 2 columns, let the page scroll (no nested scroll box) */
+        .wis-catalog {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: var(--space-2);
+          max-height: none;
+          overflow: visible;
+          padding-right: 0;
+        }
+        .wis-catalog__card {
+          padding: var(--space-3) var(--space-2);
+          min-height: 128px;
+        }
+        .wis-catalog__card:active:not(:disabled) {
+          transform: scale(0.97);
+        }
+        .wis-link-edit {
+          font-size: 13px;
+          padding: 4px 2px;
+        }
+        .wis-catalog__qty {
+          min-width: 26px;
+          height: 26px;
+          font-size: 0.8rem;
+        }
+
+        /* Card header: stack title + add button */
+        .wis-root .card-header {
+          flex-wrap: wrap;
+          gap: var(--space-2);
+        }
+
+        /* ---- Sticky bottom bar ---- */
+        .wis-bar {
+          display: block;
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          z-index: 90;
+          padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+          background: var(--surface, #fff);
+          border-top: 1px solid var(--border-subtle, #e5e7eb);
+          box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12);
+        }
+        .wis-bar.is-hidden {
+          display: none;
+        }
+        .wis-bar__btn {
+          width: 100%;
+          min-height: 52px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          padding: 0 16px;
+          border: none;
+          border-radius: 12px;
+          background: var(--brand, var(--primary, #2563eb));
+          color: #fff;
+          font-size: 1rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .wis-bar__left {
+          display: inline-flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .wis-bar__count {
+          min-width: 28px;
+          height: 28px;
+          padding: 0 8px;
+          display: inline-grid;
+          place-items: center;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.25);
+          font-size: 0.9rem;
+          animation: wis-bump 0.3s ease;
+        }
+        .wis-bar__total {
+          font-family: var(--font-mono);
+          font-size: 1rem;
+        }
+
+        /* ---- Bottom sheet (cart + order summary) ---- */
+        .wis-backdrop {
+          display: block;
+          position: fixed;
+          inset: 0;
+          z-index: 95;
+          background: rgba(0, 0, 0, 0.45);
+          opacity: 0;
+          visibility: hidden;
+          transition: opacity 0.2s ease, visibility 0.2s ease;
+        }
+        .wis-backdrop.is-open {
+          opacity: 1;
+          visibility: visible;
+        }
+
+        .wis-sidebar {
+          position: fixed !important;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          top: auto;
+          z-index: 100;
+          width: 100%;
+          max-height: 92vh;
+          overflow-y: auto;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+          padding: 0 12px calc(12px + env(safe-area-inset-bottom, 0px));
+          background: var(--surface-muted, #f3f4f6);
+          border-radius: 18px 18px 0 0;
+          box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.25);
+          transform: translateY(105%);
+          visibility: hidden;
+          transition: transform 0.28s ease, visibility 0.28s ease;
+        }
+        .wis-sidebar.is-open {
+          transform: translateY(0);
+          visibility: visible;
+        }
+
+        .wis-sheet-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          position: sticky;
+          top: 0;
+          z-index: 2;
+          padding: 14px 4px 10px;
+          background: var(--surface-muted, #f3f4f6);
+        }
+        .wis-sheet-header::before {
+          content: "";
+          position: absolute;
+          top: 6px;
+          left: 50%;
+          width: 40px;
+          height: 4px;
+          margin-left: -20px;
+          border-radius: 4px;
+          background: var(--border-strong, #cbd5e1);
+        }
+        .wis-sheet-title {
+          font-size: 1.05rem;
+          font-weight: 700;
+          color: var(--text-primary);
+          margin: 0;
+        }
+        .wis-sheet-close {
+          width: 40px;
+          height: 40px;
+          display: grid;
+          place-items: center;
+          border: none;
+          border-radius: 50%;
+          background: var(--surface, #fff);
+          color: var(--text-secondary);
+          font-size: 1rem;
+          cursor: pointer;
+        }
+
+        /* Easier-to-tap cart controls */
+        .wis-sidebar .wis-stepper {
+          height: 40px !important;
+        }
+        .wis-sidebar .wis-stepper button {
+          width: 40px !important;
+          height: 38px !important;
+        }
+        .wis-sidebar .wis-stepper span {
+          width: 36px !important;
+          font-size: 14px !important;
+        }
+        .wis-sidebar .wis-amount__input {
+          width: 96px;
+          height: 40px;
+          min-height: 40px;
+        }
+        .wis-cart-remove {
+          width: 40px !important;
+          height: 40px !important;
+          display: grid !important;
+          place-items: center !important;
+        }
+
+        /* Complete Sale button stays reachable at the bottom of the sheet */
+        .wis-sidebar .card-footer {
+          position: sticky;
+          bottom: 0;
+          background: var(--surface, #fff);
+        }
+        .wis-sidebar .card-footer .btn {
+          min-height: 52px;
+          font-size: 1rem;
+        }
+
+        /* Receipt modal: big stacked buttons */
+        .wis-root .modal-footer {
+          flex-wrap: wrap;
+          gap: var(--space-2);
+        }
+        .wis-root .modal-footer .btn {
+          flex: 1 1 100%;
+          min-height: 48px;
+        }
+      }
     `}</style>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// "Edit a sale": fix a sale that was already processed (wrong medicine, amount,
+// payment...). The corrected sale comes back from the server and is printed
+// from the normal receipt window.
+// ---------------------------------------------------------------------------
+function AmendSaleModal({ catalog, canEditMedicine, onCatalogChanged, onClose, onSaved }) {
+  const [query, setQuery] = useState("");
+  const [sales, setSales] = useState([]);
+  const [loadingSales, setLoadingSales] = useState(true);
+  const [sale, setSale] = useState(null);
+
+  const [lines, setLines] = useState([]);
+  const [origQty, setOrigQty] = useState({});
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [discount, setDiscount] = useState("0");
+  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  const [referenceNumber, setReferenceNumber] = useState("");
+  const [amountPaid, setAmountPaid] = useState("");
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [searchKey, setSearchKey] = useState(0);
+  const [editingMed, setEditingMed] = useState(null); // medicine being edited (name / price / stock)
+
+  // Step 1: find the sale (recent sales, or search by number / customer / phone).
+  useEffect(() => {
+    if (sale) return undefined;
+    let cancelled = false;
+    setLoadingSales(true);
+    const timer = setTimeout(
+      async () => {
+        try {
+          const data = await getOTCSales({ search: query.trim() || undefined, page_size: 25 });
+          if (!cancelled) setSales(toArray(data));
+        } catch (err) {
+          if (!cancelled) toast.error(err.message || "Failed to load sales");
+        } finally {
+          if (!cancelled) setLoadingSales(false);
+        }
+      },
+      query ? 300 : 0
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, sale]);
+
+  // Step 2: load the chosen sale into the editor.
+  const selectSale = (s) => {
+    const catalogById = Object.fromEntries(catalog.map((m) => [m.id, m]));
+    const qtyById = {};
+    const initial = (s.items || []).map((it) => {
+      qtyById[it.medicine] = (qtyById[it.medicine] || 0) + it.quantity;
+      const med = catalogById[it.medicine] || {
+        id: it.medicine,
+        name: it.medicine_name,
+        unit: it.medicine_unit,
+        unit_price: it.unit_price,
+        current_stock: 0,
+      };
+      const line = { medicine: med, quantity: it.quantity };
+      // Keep the amount that was actually charged when it differs from today's list price.
+      if (Number(it.subtotal) !== Number(med.unit_price) * it.quantity) {
+        line.customAmount = String(Number(it.subtotal));
+      }
+      return line;
+    });
+    setOrigQty(qtyById);
+    setLines(initial);
+    setCustomerName(s.customer_name || "");
+    setCustomerPhone(s.customer_phone || "");
+    setDiscount(String(Number(s.discount) || 0));
+    setPaymentMethod(s.payment_method || "CASH");
+    setReferenceNumber(s.reference_number || "");
+    setAmountPaid(String(Number(s.amount_paid) || 0));
+    setReason("");
+    setSale(s);
+  };
+
+  // Stock this sale can use = what is on the shelf now + what this sale already took.
+  const availableOf = (line) => (Number(line.medicine.current_stock) || 0) + (origQty[line.medicine.id] || 0);
+
+  const addMedicine = (medicine) => {
+    const avail = (Number(medicine.current_stock) || 0) + (origQty[medicine.id] || 0);
+    const existing = lines.find((l) => l.medicine.id === medicine.id);
+    if (avail <= 0) {
+      toast.error(`${medicine.name} shows 0 in stock.`);
+    } else if (existing && existing.quantity >= avail) {
+      toast.error(`Only ${avail} of ${medicine.name} available.`);
+    } else if (existing) {
+      setLines((cur) => cur.map((l) => (l.medicine.id === medicine.id ? withQuantity(l, l.quantity + 1) : l)));
+    } else {
+      setLines((cur) => [...cur, { medicine, quantity: 1 }]);
+    }
+    setSearchKey((k) => k + 1);
+  };
+
+  const updateQty = (id, quantity) => {
+    if (quantity < 1) return;
+    const line = lines.find((l) => l.medicine.id === id);
+    if (!line) return;
+    if (quantity > availableOf(line)) {
+      toast.error(`Only ${availableOf(line)} of ${line.medicine.name} available.`);
+      return;
+    }
+    setLines((cur) => cur.map((l) => (l.medicine.id === id ? withQuantity(l, quantity) : l)));
+  };
+  const updateAmount = (id, value) =>
+    setLines((cur) => cur.map((l) => (l.medicine.id === id ? { ...l, customAmount: value } : l)));
+  const resetAmount = (id) =>
+    setLines((cur) =>
+      cur.map((l) => {
+        if (l.medicine.id !== id) return l;
+        const { customAmount, ...rest } = l;
+        return rest;
+      })
+    );
+  const removeLine = (id) => setLines((cur) => cur.filter((l) => l.medicine.id !== id));
+
+  // A medicine was edited (name, price or stock): refresh every line that uses it.
+  const applyUpdatedMedicine = (updated) => {
+    setLines((cur) =>
+      cur
+        .filter((l) => !(l.medicine.id === updated.id && updated.is_visible === false))
+        .map((l) => {
+          if (l.medicine.id !== updated.id) return l;
+          const medicine = { ...l.medicine, ...updated };
+          // A corrected list price replaces any amount typed earlier for this line.
+          const priceChanged = Number(l.medicine.unit_price) !== Number(medicine.unit_price);
+          if (priceChanged && hasCustomAmount(l)) {
+            const { customAmount, ...rest } = l;
+            return { ...rest, medicine };
+          }
+          return { ...l, medicine };
+        })
+    );
+    if (onCatalogChanged) onCatalogChanged();
+  };
+
+  const handleMedicineSaved = (updated) => {
+    setEditingMed(null);
+    applyUpdatedMedicine(updated);
+  };
+
+  const subtotal = lines.reduce((sum, l) => sum + lineAmountOf(l), 0);
+  const discountValue = Number(discount) || 0;
+  const total = Math.max(subtotal - discountValue, 0);
+  const originalTotal = sale ? Number(sale.total_amount) : 0;
+  const difference = total - originalTotal;
+
+  const handleSave = async () => {
+    if (lines.length === 0) {
+      toast.error("A sale needs at least one item");
+      return;
+    }
+    const bad = lines.find(isInvalidCustomAmount);
+    if (bad) {
+      toast.error(`Enter a valid amount for ${bad.medicine.name}`);
+      return;
+    }
+    if (!reason.trim()) {
+      toast.error("Enter the reason for this correction");
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await amendOTCSale(sale.id, {
+        customer_name: customerName,
+        customer_phone: customerPhone,
+        discount: discountValue,
+        payment_method: paymentMethod,
+        reference_number: referenceNumber,
+        amount_paid: amountPaid === "" ? total : Number(amountPaid),
+        reason: reason.trim(),
+        items: lines.map((l) => ({
+          medicine: l.medicine.id,
+          quantity: l.quantity,
+          ...(hasCustomAmount(l) ? { line_amount: lineAmountOf(l) } : {}),
+        })),
+      });
+      onSaved(updated);
+    } catch (err) {
+      toast.error(err.message || "Failed to correct the sale");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+    <div className="modal-overlay">
+      <div className="modal" style={{ width: "min(760px, 96vw)", maxWidth: "96vw" }}>
+        <div className="modal-header">
+          <div>
+            <h3 className="modal-title">{sale ? `Correct sale ${sale.sale_number}` : "Edit a sale"}</h3>
+            <p className="modal-desc">
+              {sale
+                ? `Originally KES ${originalTotal.toLocaleString()} · ${formatDateTime(sale.sold_at)}`
+                : "Find the sale that was entered wrongly"}
+            </p>
+          </div>
+          <button type="button" className="modal-close" onClick={onClose}>
+            <i className="bi bi-x-lg"></i>
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ maxHeight: "70vh", overflowY: "auto" }}>
+          {!sale ? (
+            <>
+              <input
+                className="input"
+                placeholder="Search by receipt no, customer name or phone..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                autoFocus
+              />
+              <div style={{ marginTop: "var(--space-3)" }}>
+                {loadingSales ? (
+                  <p className="text-xs text-faint">Loading sales...</p>
+                ) : sales.length === 0 ? (
+                  <p className="text-xs text-faint">No sales found.</p>
+                ) : (
+                  sales.map((s) => (
+                    <div
+                      key={s.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "10px 0",
+                        borderBottom: "1px solid var(--border-subtle)",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          {s.sale_number}
+                          {s.amended_at && (
+                            <span className="text-xs text-faint" style={{ marginLeft: 6 }}>
+                              (corrected)
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-faint">
+                          {s.customer_name || "Walk-in Customer"} &middot; {formatDateTime(s.sold_at)} &middot;{" "}
+                          {(s.items || []).length} item{(s.items || []).length !== 1 ? "s" : ""}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                        <span className="font-mono text-sm">KES {Number(s.total_amount).toLocaleString()}</span>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => selectSale(s)}>
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <MedicineSearch
+                key={searchKey}
+                id="amend_medicine_search"
+                label="Add / replace a medicine"
+                placeholder="Search the correct medicine..."
+                onSelect={addMedicine}
+                onMedicineUpdated={applyUpdatedMedicine}
+                onMedicineCreated={onCatalogChanged}
+                renderOption={(medicine) => (
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "var(--space-3)" }}>
+                    <span className="font-medium truncate">{medicine.name}</span>
+                    <span className="font-mono text-sm flex-shrink-0">
+                      KES {Number(medicine.unit_price).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              />
+
+              <div style={{ marginTop: "var(--space-3)" }}>
+                {lines.length === 0 ? (
+                  <p className="text-xs text-faint">No items. Search a medicine above to add one.</p>
+                ) : (
+                  lines.map((line) => {
+                    const custom = hasCustomAmount(line);
+                    const invalid = isInvalidCustomAmount(line);
+                    return (
+                      <div
+                        key={line.medicine.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          flexWrap: "wrap",
+                          gap: 8,
+                          padding: "8px 0",
+                          borderBottom: "1px solid var(--border-subtle)",
+                        }}
+                      >
+                        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0 }}>
+                            <span style={{ fontSize: 13, fontWeight: 500 }}>{line.medicine.name}</span>
+                            {canEditMedicine && (
+                              <button
+                                type="button"
+                                className="wis-link-edit"
+                                title="Edit name, price or stock"
+                                onClick={() => setEditingMed(line.medicine)}
+                              >
+                                Edit
+                              </button>
+                            )}
+                          </div>
+                          <div className="wis-cart-row__stock">
+                            Available: {availableOf(line)} &middot; List price: KES{" "}
+                            {Number(line.medicine.unit_price).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="wis-stepper" style={{ height: 28 }}>
+                          <button type="button" onClick={() => updateQty(line.medicine.id, line.quantity - 1)} style={{ width: 24, height: 24 }}>
+                            <i className="bi bi-dash" style={{ fontSize: 12 }}></i>
+                          </button>
+                          <span style={{ width: 24, fontSize: 12 }}>{line.quantity}</span>
+                          <button type="button" onClick={() => updateQty(line.medicine.id, line.quantity + 1)} style={{ width: 24, height: 24 }}>
+                            <i className="bi bi-plus" style={{ fontSize: 12 }}></i>
+                          </button>
+                        </div>
+                        <div className="wis-amount">
+                          <span className="wis-amount__label">KES</span>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="0.01"
+                            className={`input wis-amount__input ${custom ? "is-custom" : ""} ${invalid ? "is-invalid" : ""}`}
+                            value={custom ? line.customAmount : listAmountOf(line)}
+                            onChange={(e) => updateAmount(line.medicine.id, e.target.value)}
+                            onFocus={(e) => e.target.select()}
+                            aria-label={`Amount for ${line.medicine.name}`}
+                          />
+                          {custom && (
+                            <button
+                              type="button"
+                              className="wis-amount__reset"
+                              title={`Reset to list price (KES ${listAmountOf(line).toLocaleString()})`}
+                              onClick={() => resetAmount(line.medicine.id)}
+                            >
+                              <i className="bi bi-arrow-counterclockwise" style={{ fontSize: 12 }}></i>
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          style={{ background: "none", border: "none", color: "var(--danger-strong)", cursor: "pointer", padding: 4 }}
+                          onClick={() => removeLine(line.medicine.id)}
+                          title="Remove this item"
+                        >
+                          <i className="bi bi-x-lg" style={{ fontSize: 12 }}></i>
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "var(--space-3)", marginTop: "var(--space-4)" }}>
+                <div className="field">
+                  <label className="field-label">Customer name</label>
+                  <input className="input" value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Customer phone</label>
+                  <input className="input" type="tel" inputMode="tel" value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Discount (KES)</label>
+                  <input type="number" inputMode="decimal" min="0" step="0.01" className="input" value={discount} onChange={(e) => setDiscount(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Payment method</label>
+                  <select className="select" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m.value} value={m.value}>{m.label}</option>
+                    ))}
+                  </select>
+                </div>
+                {paymentMethod !== "CASH" && (
+                  <div className="field">
+                    <label className="field-label">{paymentMethod === "MPESA" ? "M-Pesa code" : "Card auth reference"}</label>
+                    <input className="input" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} />
+                  </div>
+                )}
+                <div className="field">
+                  <label className="field-label">Amount paid (KES)</label>
+                  <input type="number" inputMode="decimal" min="0" step="0.01" className="input" placeholder={total.toFixed(2)} value={amountPaid} onChange={(e) => setAmountPaid(e.target.value)} />
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label">Reason for the correction (required)</label>
+                <input
+                  className="input"
+                  placeholder="e.g. Wrong medicine selected / price entered incorrectly"
+                  maxLength={255}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </div>
+
+              <div className="wis-summary-line wis-summary-line--total">
+                <span>New total</span>
+                <span className="font-mono">KES {total.toLocaleString()}</span>
+              </div>
+              <div className="text-xs text-faint">
+                Was KES {originalTotal.toLocaleString()}
+                {difference !== 0 && (
+                  <>
+                    {" "}&middot; {difference > 0 ? "+" : "−"}KES {Math.abs(difference).toLocaleString()}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          {sale ? (
+            <>
+              <button type="button" className="btn btn-outline" onClick={() => setSale(null)} disabled={saving}>
+                Back
+              </button>
+              <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving || lines.length === 0}>
+                {saving ? "Saving..." : "Save correction"}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn btn-outline" onClick={onClose}>
+              Close
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+
+    {editingMed && (
+      <div style={{ position: "relative", zIndex: 1100 }}>
+        <MedicineEditModal
+          medicine={editingMed}
+          onClose={() => setEditingMed(null)}
+          onSaved={handleMedicineSaved}
+        />
+      </div>
+    )}
+    </>
   );
 }
 
@@ -552,6 +1399,12 @@ export default function WalkInSale() {
   const [printing, setPrinting] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
+  // Mobile only: is the cart / checkout bottom sheet open?
+  const [cartOpen, setCartOpen] = useState(false);
+
+  // "Edit a sale" window (correct a sale that was already processed).
+  const [amendOpen, setAmendOpen] = useState(false);
+
   // Edit / add medicine (same rights as the MedicineSearch dropdown).
   const canEditMedicine = useCanEditMedicine();
   const [editing, setEditing] = useState(null);
@@ -575,6 +1428,18 @@ export default function WalkInSale() {
     loadCatalog();
   }, []);
 
+  // Stop the page behind the sheet from scrolling while it is open on a phone.
+  useEffect(() => {
+    if (!cartOpen) return undefined;
+    const isMobile = window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
+    if (!isMobile) return undefined;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [cartOpen]);
+
   // Keeps the cart in sync when a medicine is edited (price, name, stock, hidden).
   const syncUpdatedMedicine = (updated) => {
     setCart((current) =>
@@ -586,6 +1451,12 @@ export default function WalkInSale() {
           const max = Number(medicine.current_stock);
           const quantity =
             Number.isFinite(max) && max > 0 ? Math.min(item.quantity, max) : item.quantity;
+          // If the list price was corrected, drop any old typed amount so the new price applies.
+          const priceChanged = Number(item.medicine.unit_price) !== Number(medicine.unit_price);
+          if (priceChanged && hasCustomAmount(item)) {
+            const { customAmount, ...rest } = item;
+            return { ...rest, medicine, quantity };
+          }
           return { ...item, medicine, quantity };
         })
     );
@@ -604,13 +1475,21 @@ export default function WalkInSale() {
   };
 
   const addToCart = (medicine) => {
-    if (medicine.current_stock <= 0) return;
+    const stock = Number(medicine.current_stock);
+    if (!(stock > 0)) {
+      toast.error(`${medicine.name} shows 0 in stock. Click "Edit" to correct the stock.`);
+      return;
+    }
+    const existing = cart.find((item) => item.medicine.id === medicine.id);
+    if (existing && existing.quantity >= stock) {
+      toast.error(`Only ${stock} of ${medicine.name} in stock. If that's wrong, click "Edit" to correct it.`);
+      return;
+    }
     setCart((current) => {
-      const existing = current.find((item) => item.medicine.id === medicine.id);
-      if (existing) {
-        if (existing.quantity >= medicine.current_stock) return current;
+      const found = current.find((item) => item.medicine.id === medicine.id);
+      if (found) {
         return current.map((item) =>
-          item.medicine.id === medicine.id ? { ...item, quantity: item.quantity + 1 } : item
+          item.medicine.id === medicine.id ? withQuantity(item, item.quantity + 1) : item
         );
       }
       return [...current, { medicine, quantity: 1 }];
@@ -629,18 +1508,58 @@ export default function WalkInSale() {
 
   const updateQuantity = (medicineId, quantity) => {
     if (quantity < 1) return;
+    const target = cart.find((item) => item.medicine.id === medicineId);
+    if (!target) return;
+    const max = Number(target.medicine.current_stock);
+    if (Number.isFinite(max) && quantity > max) {
+      toast.error(`Only ${max} of ${target.medicine.name} in stock. If that's wrong, click "Edit" to correct it.`);
+      return;
+    }
     setCart((current) =>
-      current.map((item) => (item.medicine.id === medicineId ? { ...item, quantity } : item))
+      current.map((item) => (item.medicine.id === medicineId ? withQuantity(item, quantity) : item))
+    );
+  };
+
+  // Cashier types a new line total (e.g. 60 -> 100).
+  const updateLineAmount = (medicineId, value) => {
+    setCart((current) =>
+      current.map((item) =>
+        item.medicine.id === medicineId ? { ...item, customAmount: value } : item
+      )
+    );
+  };
+
+  // Go back to the normal list price for this line.
+  const resetLineAmount = (medicineId) => {
+    setCart((current) =>
+      current.map((item) => {
+        if (item.medicine.id !== medicineId) return item;
+        const { customAmount, ...rest } = item;
+        return rest;
+      })
     );
   };
 
   const removeFromCart = (medicineId) => {
-    setCart((current) => current.filter((item) => item.medicine.id !== medicineId));
+    setCart((current) => {
+      const next = current.filter((item) => item.medicine.id !== medicineId);
+      // Nothing left to show in the mobile sheet — close it.
+      if (next.length === 0) setCartOpen(false);
+      return next;
+    });
   };
 
-  const subtotal = cart.reduce((sum, item) => sum + Number(item.medicine.unit_price) * item.quantity, 0);
+  // Subtotal uses the cashier's edited amounts where present.
+  const subtotal = cart.reduce((sum, item) => sum + lineAmountOf(item), 0);
   const discountValue = Number(discount) || 0;
   const total = Math.max(subtotal - discountValue, 0);
+
+  // Total units in the cart + quantity per medicine (for the badge on each card).
+  const cartUnits = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const cartQtyById = cart.reduce((map, item) => {
+    map[item.medicine.id] = item.quantity;
+    return map;
+  }, {});
 
   const resetSale = () => {
     setCart([]);
@@ -650,6 +1569,7 @@ export default function WalkInSale() {
     setPaymentMethod("CASH");
     setReferenceNumber("");
     setAmountPaid("");
+    setCartOpen(false);
   };
 
   const handleCompleteSale = async (e) => {
@@ -658,6 +1578,13 @@ export default function WalkInSale() {
       toast.error("Add at least one item to the cart");
       return;
     }
+
+    const badLine = cart.find(isInvalidCustomAmount);
+    if (badLine) {
+      toast.error(`Enter a valid amount for ${badLine.medicine.name}`);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = {
@@ -667,7 +1594,12 @@ export default function WalkInSale() {
         payment_method: paymentMethod,
         reference_number: referenceNumber,
         amount_paid: amountPaid === "" ? total : Number(amountPaid),
-        items: cart.map((item) => ({ medicine: item.medicine.id, quantity: item.quantity })),
+        items: cart.map((item) => ({
+          medicine: item.medicine.id,
+          quantity: item.quantity,
+          // Only sent when the cashier changed the amount; otherwise the backend uses the list price.
+          ...(hasCustomAmount(item) ? { line_amount: lineAmountOf(item) } : {}),
+        })),
       };
       const sale = await createOTCSale(payload);
       toast.success(`Sale ${sale.sale_number} completed`);
@@ -679,6 +1611,13 @@ export default function WalkInSale() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSaleAmended = (updated) => {
+    setAmendOpen(false);
+    toast.success(`Sale ${updated.sale_number} corrected`);
+    setReceipt(updated); // opens the receipt window so the right figures can be printed
+    loadCatalog();
   };
 
   const handlePrintReceipt = async () => {
@@ -712,7 +1651,7 @@ export default function WalkInSale() {
   };
 
   return (
-    <>
+    <div className="wis-root">
       <WalkInSaleStyles />
 
       <div className="page-header">
@@ -720,6 +1659,12 @@ export default function WalkInSale() {
           <div className="page-eyebrow">Pharmacy</div>
           <h1 className="page-title">Walk-in Sale / POS</h1>
           <p className="page-subtitle">Sell medicine directly over the counter — no patient record required</p>
+        </div>
+        <div>
+          <button type="button" className="btn btn-outline" onClick={() => setAmendOpen(true)}>
+            <i className="bi bi-pencil-square" style={{ marginRight: "var(--space-2)" }}></i>
+            Edit a sale
+          </button>
         </div>
       </div>
 
@@ -788,48 +1733,69 @@ export default function WalkInSale() {
                 </div>
               ) : (
                 <div className="wis-catalog mt-3">
-                  {catalog.map((medicine) => (
-                    <div className="wis-catalog__item" key={medicine.id}>
-                      <button
-                        type="button"
-                        className="wis-catalog__card"
-                        onClick={() => addToCart(medicine)}
-                        disabled={medicine.current_stock <= 0}
-                        title={medicine.current_stock <= 0 ? "Out of stock" : `Add ${medicine.name} to cart`}
-                      >
-                        <span className="wis-catalog__icon">
-                          <i className={`bi ${iconForUnit(medicine.unit)}`}></i>
-                        </span>
-                        <span className="wis-catalog__name">{medicine.name}</span>
-                        <span className="wis-catalog__price">
-                          KES {Number(medicine.unit_price).toLocaleString()}
-                        </span>
-                        <span className={`wis-catalog__stock ${stockBadgeClass(medicine)}`}>
-                          {medicine.current_stock <= 0
-                            ? "Out of stock"
-                            : `${medicine.current_stock} ${medicine.unit}${medicine.current_stock !== 1 ? "s" : ""}`}
-                        </span>
-                      </button>
-                      {canEditMedicine && (
+                  {catalog.map((medicine) => {
+                    const qtyInCart = cartQtyById[medicine.id] || 0;
+                    return (
+                      <div className="wis-catalog__item" key={medicine.id}>
                         <button
                           type="button"
-                          className="wis-catalog__edit"
-                          title="Edit medicine"
-                          onClick={() => setEditing(medicine)}
+                          className={`wis-catalog__card ${qtyInCart > 0 ? "is-in-cart" : ""}`}
+                          onClick={() => addToCart(medicine)}
+                          disabled={medicine.current_stock <= 0}
+                          title={medicine.current_stock <= 0 ? "Out of stock" : `Add ${medicine.name} to cart`}
                         >
-                          <i className="bi bi-pencil"></i>
+                          <span className="wis-catalog__icon">
+                            <i className={`bi ${iconForUnit(medicine.unit)}`}></i>
+                          </span>
+                          <span className="wis-catalog__name">{medicine.name}</span>
+                          <span className="wis-catalog__price">
+                            KES {Number(medicine.unit_price).toLocaleString()}
+                          </span>
+                          <span className={`wis-catalog__stock ${stockBadgeClass(medicine)}`}>
+                            {medicine.current_stock <= 0
+                              ? "Out of stock"
+                              : `${medicine.current_stock} ${medicine.unit}${medicine.current_stock !== 1 ? "s" : ""}`}
+                          </span>
                         </button>
-                      )}
-                    </div>
-                  ))}
+                        {qtyInCart > 0 && <span className="wis-catalog__qty">{qtyInCart}</span>}
+                        {canEditMedicine && (
+                          <button
+                            type="button"
+                            className="wis-link-edit wis-catalog__edit"
+                            title="Edit name, price or stock"
+                            onClick={() => setEditing(medicine)}
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        {/* Right Column - 4 columns: Cart + Order Summary */}
-        <div className="grid-4-8__sidebar">
+        {/* Mobile only: dark backdrop behind the bottom sheet */}
+        <div
+          className={`wis-backdrop ${cartOpen ? "is-open" : ""}`}
+          onClick={() => setCartOpen(false)}
+        />
+
+        {/* Right Column - 4 columns: Cart + Order Summary
+            (on phones this becomes a bottom sheet opened from the sticky bar) */}
+        <div className={`grid-4-8__sidebar wis-sidebar ${cartOpen ? "is-open" : ""}`}>
+          <div className="wis-sheet-header">
+            <h2 className="wis-sheet-title">
+              Cart &amp; Checkout
+              {cartUnits > 0 && <span className="text-xs text-faint"> · {cartUnits} unit{cartUnits !== 1 ? "s" : ""}</span>}
+            </h2>
+            <button type="button" className="wis-sheet-close" onClick={() => setCartOpen(false)} aria-label="Close cart">
+              <i className="bi bi-x-lg"></i>
+            </button>
+          </div>
+
           {/* Cart Section */}
           <div className="card" style={{ marginBottom: "var(--space-4)" }}>
             <div className="card-header">
@@ -849,59 +1815,115 @@ export default function WalkInSale() {
                 </div>
               ) : (
                 <div style={{ maxHeight: "300px", overflowY: "auto" }}>
-                  {cart.map((item) => (
-                    <div
-                      key={item.medicine.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: "var(--space-2) var(--space-3)",
-                        borderBottom: "1px solid var(--border-subtle)"
-                      }}
-                    >
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: "13px", fontWeight: 500, truncate: true }}>
-                          {item.medicine.name}
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-                          <div className="wis-stepper" style={{ height: "28px" }}>
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.medicine.id, item.quantity - 1)}
-                              style={{ width: "24px", height: "24px" }}
-                            >
-                              <i className="bi bi-dash" style={{ fontSize: "12px" }}></i>
-                            </button>
-                            <span style={{ width: "24px", fontSize: "12px" }}>{item.quantity}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.medicine.id, item.quantity + 1)}
-                              style={{ width: "24px", height: "24px" }}
-                            >
-                              <i className="bi bi-plus" style={{ fontSize: "12px" }}></i>
-                            </button>
-                          </div>
-                          <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                            KES {(Number(item.medicine.unit_price) * item.quantity).toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
+                  {cart.map((item) => {
+                    const custom = hasCustomAmount(item);
+                    const invalid = isInvalidCustomAmount(item);
+                    return (
+                      <div
+                        key={item.medicine.id}
                         style={{
-                          background: "none",
-                          border: "none",
-                          color: "var(--danger-strong)",
-                          cursor: "pointer",
-                          padding: "4px"
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "var(--space-2) var(--space-3)",
+                          borderBottom: "1px solid var(--border-subtle)",
                         }}
-                        onClick={() => removeFromCart(item.medicine.id)}
                       >
-                        <i className="bi bi-x-lg" style={{ fontSize: "12px" }}></i>
-                      </button>
-                    </div>
-                  ))}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="wis-cart-row__name">
+                            <span
+                              style={{
+                                fontSize: "13px",
+                                fontWeight: 500,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {item.medicine.name}
+                            </span>
+                            {canEditMedicine && (
+                              <button
+                                type="button"
+                                className="wis-link-edit"
+                                title="Edit name, price or stock"
+                                onClick={() => setEditing(item.medicine)}
+                              >
+                                Edit
+                              </button>
+                            )}
+                          </div>
+                          <div
+                            className={`wis-cart-row__stock ${
+                              item.quantity >= Number(item.medicine.current_stock) ? "is-over" : ""
+                            }`}
+                          >
+                            In stock: {Number(item.medicine.current_stock)} &middot; List price: KES{" "}
+                            {Number(item.medicine.unit_price).toLocaleString()}
+                          </div>
+                          <div className="wis-cart-row__controls">
+                            <div className="wis-stepper" style={{ height: "28px" }}>
+                              <button
+                                type="button"
+                                onClick={() => updateQuantity(item.medicine.id, item.quantity - 1)}
+                                style={{ width: "24px", height: "24px" }}
+                              >
+                                <i className="bi bi-dash" style={{ fontSize: "12px" }}></i>
+                              </button>
+                              <span style={{ width: "24px", fontSize: "12px" }}>{item.quantity}</span>
+                              <button
+                                type="button"
+                                onClick={() => updateQuantity(item.medicine.id, item.quantity + 1)}
+                                style={{ width: "24px", height: "24px" }}
+                              >
+                                <i className="bi bi-plus" style={{ fontSize: "12px" }}></i>
+                              </button>
+                            </div>
+
+                            {/* Editable line amount: type 100 instead of the list price 60 */}
+                            <div className="wis-amount">
+                              <span className="wis-amount__label">KES</span>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                min="0"
+                                step="0.01"
+                                className={`input wis-amount__input ${custom ? "is-custom" : ""} ${invalid ? "is-invalid" : ""}`}
+                                value={custom ? item.customAmount : listAmountOf(item)}
+                                onChange={(e) => updateLineAmount(item.medicine.id, e.target.value)}
+                                onFocus={(e) => e.target.select()}
+                                aria-label={`Amount for ${item.medicine.name}`}
+                              />
+                              {custom && (
+                                <button
+                                  type="button"
+                                  className="wis-amount__reset"
+                                  title={`Reset to list price (KES ${listAmountOf(item).toLocaleString()})`}
+                                  onClick={() => resetLineAmount(item.medicine.id)}
+                                >
+                                  <i className="bi bi-arrow-counterclockwise" style={{ fontSize: "12px" }}></i>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="wis-cart-remove"
+                          style={{
+                            background: "none",
+                            border: "none",
+                            color: "var(--danger-strong)",
+                            cursor: "pointer",
+                            padding: "4px",
+                          }}
+                          onClick={() => removeFromCart(item.medicine.id)}
+                        >
+                          <i className="bi bi-x-lg" style={{ fontSize: "12px" }}></i>
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -925,7 +1947,13 @@ export default function WalkInSale() {
 
               <div className="field">
                 <label className="field-label">Customer phone (optional)</label>
-                <input className="input" value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} />
+                <input
+                  className="input"
+                  type="tel"
+                  inputMode="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                />
               </div>
 
               <div className="wis-summary-line">
@@ -937,6 +1965,7 @@ export default function WalkInSale() {
                 <label className="field-label">Discount (KES)</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min="0"
                   step="0.01"
                   className="input"
@@ -974,6 +2003,7 @@ export default function WalkInSale() {
                 <label className="field-label">Amount paid (KES)</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min="0"
                   step="0.01"
                   className="input"
@@ -991,6 +2021,29 @@ export default function WalkInSale() {
           </form>
         </div>
       </div>
+
+      {/* Mobile only: sticky bar — always shows what's in the cart, one tap to checkout */}
+      {cart.length > 0 && (
+        <div className={`wis-bar ${cartOpen ? "is-hidden" : ""}`}>
+          <button type="button" className="wis-bar__btn" onClick={() => setCartOpen(true)}>
+            <span className="wis-bar__left">
+              <span className="wis-bar__count" key={cartUnits}>{cartUnits}</span>
+              <span>View cart &amp; checkout</span>
+            </span>
+            <span className="wis-bar__total">KES {total.toLocaleString()}</span>
+          </button>
+        </div>
+      )}
+
+      {amendOpen && (
+        <AmendSaleModal
+          catalog={catalog}
+          canEditMedicine={canEditMedicine}
+          onCatalogChanged={loadCatalog}
+          onClose={() => setAmendOpen(false)}
+          onSaved={handleSaleAmended}
+        />
+      )}
 
       {editing && (
         <MedicineEditModal
@@ -1013,7 +2066,7 @@ export default function WalkInSale() {
           <div className="modal modal-sm">
             <div className="modal-header">
               <div>
-                <h3 className="modal-title">Sale Complete</h3>
+                <h3 className="modal-title">{receipt.amended_at ? "Sale Corrected" : "Sale Complete"}</h3>
                 <p className="modal-desc">{receipt.sale_number}</p>
               </div>
               <button type="button" className="modal-close" onClick={() => setReceipt(null)}>
@@ -1067,6 +2120,6 @@ export default function WalkInSale() {
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

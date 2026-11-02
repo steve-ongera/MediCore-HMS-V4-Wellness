@@ -13,12 +13,31 @@ def _random_suffix(length=4):
 
 
 
+import re  # add to the imports at the top of the file
+
+
 def generate_hospital_number():
-    """Generate a clean hospital number, e.g. HOSP-0001."""
+    """Next free hospital number, e.g. HOSP-0001.
+
+    Uses the highest existing number (soft-deleted rows included), not a
+    row count, and skips any number that is already taken.
+    """
     from api.models import Patient
 
-    count = Patient.all_objects.count() + 1
-    return f"HOSP-{count:04d}"
+    prefix = "HOSP-"
+    highest = 0
+    existing = Patient.all_objects.filter(
+        hospital_number__startswith=prefix
+    ).values_list("hospital_number", flat=True)
+    for number in existing:
+        match = re.fullmatch(r"HOSP-(\d+)", number)
+        if match:
+            highest = max(highest, int(match.group(1)))
+
+    candidate = highest + 1
+    while Patient.all_objects.filter(hospital_number=f"{prefix}{candidate:04d}").exists():
+        candidate += 1
+    return f"{prefix}{candidate:04d}"
 
 
 

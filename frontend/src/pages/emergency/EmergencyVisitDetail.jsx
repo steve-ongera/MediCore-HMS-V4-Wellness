@@ -9,9 +9,12 @@ import {
   createEmergencyNote,
   orderEmergencyProcedure,
   completeEmergencyProcedure,
+  cancelEmergencyProcedure,
   recordEmergencyMedicationAdministration,
+  updateEmergencyMedicationOrder,
   orderEmergencyLab,
   cancelEmergencyLabOrder,
+  adjustEmergencyLabOrderAmount,
   dischargeHome,
   transferToAdmission,
   emergencyLama,
@@ -20,12 +23,18 @@ import {
   getWards,
   getUsers,
   addEmergencyCharge,
+  addInvoiceCharge,
+  adjustInvoiceAmount,
+  cancelInvoice,
   addEmergencyDiagnosis,
   removeEmergencyDiagnosis,
 } from "../../services/api";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
+// To use a different image on the right, import it here, e.g.:
+// import clinicLogo from "../../assets/clinic-logo.png";
 import { toast } from "../../context/ToastContext.jsx";
+import Modal from "../../components/Modal";
 import PrescriptionModal from "../../components/PrescriptionModal";
 import EmergencyProcedureSearch from "../../components/EmergencyProcedureSearch";
 import LabTestSearch from "../../components/LabTestSearch";
@@ -53,13 +62,48 @@ const LAB_BADGE = {
   CANCELLED: "badge-neutral",
 };
 
+// ---------------------------------------------------------------------------
+// Billing edit / add / delete modal state
+// ---------------------------------------------------------------------------
+// Shared "Edit amount" modal (medication line / lab order / any invoice)
+const EMPTY_AMOUNT_EDIT = {
+  open: false,
+  kind: null, // "med" | "lab" | "invoice"
+  item: null,
+  label: "",
+  amount: "",
+  description: "",
+  reason: "",
+};
+// "Add charge" and "Delete charge" modals
+const EMPTY_CHARGE = { open: false, description: "", amount: "", source_type: "EMERGENCY", reason: "" };
+const EMPTY_DELETE = { open: false, bill: null, target: null, reason: "" };
+const CHARGE_TYPES = [
+  { value: "EMERGENCY", label: "Emergency" },
+  { value: "PROCEDURE", label: "Procedure" },
+  { value: "LAB", label: "Laboratory" },
+  { value: "RADIOLOGY", label: "Radiology" },
+  { value: "PHARMACY", label: "Pharmacy" },
+  { value: "CONSULTATION", label: "Consultation" },
+  { value: "INPATIENT", label: "Inpatient" },
+  { value: "MCH", label: "Maternal & Child Health" },
+];
+
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
+  subtitle: "(Kwa Dr. Gordon)", // shown under the clinic name ("" to hide)
   addressLine1: "P.O BOX 80700, MOMBASA",
   addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com",
   motto: "YOUR HEALTH, OUR PRIORITY",
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)",
+};
+
+// PDF header logos: one at the far left, one at the far right.
+// Both use the same image for now. Point `right` at a second import to change it.
+const RC_LOGOS = {
+  left: medicoreLogo,
+  right: medicoreLogo, // e.g. clinicLogo
 };
 
 const RC_NAVY = [31, 56, 100];
@@ -109,6 +153,7 @@ export default function EmergencyVisitDetail() {
   const [refreshing, setRefreshing] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [activeTab, setActiveTab] = useState("vitals");
+  const [saving, setSaving] = useState(false);
 
   const [vitals, setVitals] = useState(EMPTY_VITALS);
   const [noteText, setNoteText] = useState("");
@@ -126,7 +171,7 @@ export default function EmergencyVisitDetail() {
   const [labNotes, setLabNotes] = useState("");
   const [orderingLabs, setOrderingLabs] = useState(false);
 
-  // --- Medicine order form (picker itself is <MedicineSearch>) -------------
+  // --- Medicine order form -------------------------------------------------
   // Create / edit is handled by the shared <PrescriptionModal mode="emergency">.
   const [medModal, setMedModal] = useState({ open: false, order: null });
   const openNewMedOrder = () => setMedModal({ open: true, order: null });
@@ -139,7 +184,10 @@ export default function EmergencyVisitDetail() {
   const [diagPrimary, setDiagPrimary] = useState(false);
   const [diagNotes, setDiagNotes] = useState("");
 
-  const [chargeForm, setChargeForm] = useState({ description: "", amount: "" });
+  // --- Billing modals ------------------------------------------------------
+  const [amountEdit, setAmountEdit] = useState(EMPTY_AMOUNT_EDIT);
+  const [chargeModal, setChargeModal] = useState(EMPTY_CHARGE);
+  const [deleteModal, setDeleteModal] = useState(EMPTY_DELETE);
 
   const [dispositionNotes, setDispositionNotes] = useState("");
 
@@ -367,16 +415,148 @@ export default function EmergencyVisitDetail() {
     }
   };
 
-  const handleChargeChange = (f) => (e) => setChargeForm((p) => ({ ...p, [f]: e.target.value }));
-  const submitCharge = async (e) => {
-    e.preventDefault();
+  // -------------------------------------------------------------------------
+  // EDIT AMOUNT — one modal for a medication line, a lab order, or any invoice.
+  // Whatever is typed is saved to the database and the bill follows it.
+  // -------------------------------------------------------------------------
+  const openAmountEdit = (kind, item) => {
+    const labels = {
+      med: item.medicine_name,
+      lab: item.test_name,
+      invoice: item.invoice_number,
+    };
+    const current =
+      kind === "med" ? item.total_amount : kind === "lab" ? item.amount ?? item.test_price : item.amount;
+    setAmountEdit({
+      open: true,
+      kind,
+      item,
+      label: labels[kind],
+      amount: String(current ?? ""),
+      description: kind === "invoice" ? item.description || "" : "",
+      reason: "",
+    });
+  };
+
+  const closeAmountEdit = () => setAmountEdit(EMPTY_AMOUNT_EDIT);
+
+  // useListPrice=true (medication only) clears the custom amount so the
+  // normal unit price x quantity applies again.
+  const saveAmountEdit = async (useListPrice = false) => {
+    const { kind, item, amount, description, reason } = amountEdit;
+    const amt = parseFloat(amount);
+    if (!useListPrice && (!amt || amt <= 0)) {
+      flashError("Enter an amount greater than 0");
+      return;
+    }
+    if (kind === "invoice" && !reason.trim()) {
+      flashError("Enter a reason for the change");
+      return;
+    }
+    setSaving(true);
     try {
-      await addEmergencyCharge(id, { description: chargeForm.description, amount: parseFloat(chargeForm.amount) });
-      setChargeForm({ description: "", amount: "" });
-      flashSuccess("Charge added to the bill");
+      if (kind === "med") {
+        await updateEmergencyMedicationOrder(item.id, { line_amount: useListPrice ? null : amt });
+      } else if (kind === "lab") {
+        await adjustEmergencyLabOrderAmount(item.id, { amount: amt, reason: reason.trim() });
+      } else {
+        await adjustInvoiceAmount(item.id, {
+          amount: amt,
+          description: description.trim() || item.description,
+          reason: reason.trim(),
+        });
+      }
+      flashSuccess("Amount updated");
+      closeAmountEdit();
+      load(true);
       loadBilling();
     } catch (err) {
-      flashError(err.message);
+      flashError(err.message || "Failed to update amount");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // ADD CHARGE — raise any invoice on this visit
+  // -------------------------------------------------------------------------
+  const closeChargeModal = () => setChargeModal(EMPTY_CHARGE);
+
+  const saveCharge = async () => {
+    const amt = parseFloat(chargeModal.amount);
+    if (!chargeModal.description.trim()) {
+      flashError("Enter a description");
+      return;
+    }
+    if (!amt || amt <= 0) {
+      flashError("Enter an amount greater than 0");
+      return;
+    }
+    if (!chargeModal.reason.trim()) {
+      flashError("Enter a reason for adding this charge");
+      return;
+    }
+    setSaving(true);
+    try {
+      const description = `${chargeModal.description.trim()} (${ed.visit_number})`;
+      if (ed.visit) {
+        await addInvoiceCharge({
+          patient: ed.patient,
+          visit: ed.visit,
+          description,
+          amount: amt,
+          source_type: chargeModal.source_type,
+          reason: chargeModal.reason.trim(),
+        });
+      } else {
+        // Rare: visit not linked yet. The ED endpoint links it and raises the invoice.
+        await addEmergencyCharge(id, { description: chargeModal.description.trim(), amount: amt });
+      }
+      flashSuccess("Charge added to the bill");
+      closeChargeModal();
+      load(true);
+      loadBilling();
+    } catch (err) {
+      flashError(err.message || "Failed to add charge");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // DELETE CHARGE — the invoice is cancelled with a reason (refused by the
+  // server if money was already paid). If it belongs to a lab order or a
+  // procedure that hasn't been done yet, that order is cancelled too so
+  // nothing is left running without a charge.
+  // -------------------------------------------------------------------------
+  const closeDeleteModal = () => setDeleteModal(EMPTY_DELETE);
+
+  const confirmDelete = async () => {
+    const { bill, target, reason } = deleteModal;
+    if (!reason.trim()) {
+      flashError("Enter a reason for deleting this charge");
+      return;
+    }
+    setSaving(true);
+    try {
+      await cancelInvoice(bill.id, { reason: reason.trim() });
+      try {
+        if (target?.kind === "lab" && target.item.status === "ORDERED") {
+          await cancelEmergencyLabOrder(target.item.id);
+        } else if (target?.kind === "procedure" && target.item.status === "ORDERED") {
+          await cancelEmergencyProcedure(target.item.id);
+        }
+      } catch (err) {
+        flashError(`Charge deleted, but the linked order could not be cancelled: ${err.message}`);
+      }
+      flashSuccess("Charge deleted");
+      closeDeleteModal();
+    } catch (err) {
+      flashError(err.message || "Failed to delete charge");
+    } finally {
+      setSaving(false);
+      load(true);
+      loadBilling();
     }
   };
 
@@ -472,58 +652,80 @@ export default function EmergencyVisitDetail() {
     const footerLineY = pageHeight - 15;
     const contentWidth = pageWidth - marginX * 2;
 
-    const base64Logo = await getImageBase64(medicoreLogo);
+    const [base64LogoLeft, base64LogoRight] = await Promise.all([
+      getImageBase64(RC_LOGOS.left),
+      getImageBase64(RC_LOGOS.right),
+    ]);
     const triage = TRIAGE_META[visit.triage_level] || { label: "—" };
 
-    if (base64Logo) {
+    // --- Header: logo at the far LEFT, logo at the far RIGHT,
+    //     clinic details centred between them ---
+    const LOGO_TOP = 6;
+    const LOGO_MAX_H = 14;
+    const LOGO_MAX_W = 26; // kept narrow so the centred text never runs under a logo
+
+    const drawLogo = (base64, side) => {
+      if (!base64) return;
       try {
-        const props = doc.getImageProperties(base64Logo);
+        const props = doc.getImageProperties(base64);
         const ratio = props.width / props.height || 1;
-        const maxH = 14;
-        const maxW = 30;
-        let drawW = maxH * ratio;
-        let drawH = maxH;
-        if (drawW > maxW) {
-          drawW = maxW;
+        let drawW = LOGO_MAX_H * ratio;
+        let drawH = LOGO_MAX_H;
+        if (drawW > LOGO_MAX_W) {
+          drawW = LOGO_MAX_W;
           drawH = drawW / ratio;
         }
-        doc.addImage(base64Logo, "PNG", marginX, 6 + (maxH - drawH) / 2, drawW, drawH);
+        const x = side === "left" ? marginX : pageWidth - marginX - drawW;
+        const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
+        doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
       } catch (e) {
         console.warn("Could not render logo in PDF:", e);
       }
-    }
+    };
+
+    drawLogo(base64LogoLeft, "left");
+    drawLogo(base64LogoRight, "right");
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(15);
     doc.setTextColor(...RC_NAVY);
-    doc.text(CLINIC.name, pageWidth / 2, 12, { align: "center" });
+    doc.text(CLINIC.name, pageWidth / 2, 11, { align: "center" });
+
+    if (CLINIC.subtitle) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(...RC_NAVY);
+      doc.text(CLINIC.subtitle, pageWidth / 2, 15.5, { align: "center" });
+    }
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7);
     doc.setTextColor(...RC_BLACK);
-    doc.text(CLINIC.addressLine1, pageWidth / 2, 16.5, { align: "center" });
-    doc.text(CLINIC.addressLine2, pageWidth / 2, 19.5, { align: "center" });
+    doc.text(CLINIC.addressLine1, pageWidth / 2, 19, { align: "center" });
+    doc.text(CLINIC.addressLine2, pageWidth / 2, 22, { align: "center" });
 
     if (CLINIC.motto) {
       doc.setFont("helvetica", "italic");
       doc.setFontSize(7);
       doc.setTextColor(110, 110, 110);
-      doc.text(CLINIC.motto, pageWidth / 2, 22.8, { align: "center" });
+      doc.text(CLINIC.motto, pageWidth / 2, 25, { align: "center" });
     }
+
+    doc.setDrawColor(...RC_NAVY);
+    doc.setLineWidth(0.6);
+    doc.line(marginX, 26.8, pageWidth - marginX, 26.8);
+
+    // --- Title (generated date sits on the right of the title row,
+    //     because the top-right corner is now taken by the logo) ---
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
+    doc.setTextColor(...RC_NAVY);
+    doc.text("EMERGENCY VISIT REPORT", pageWidth / 2, 31.5, { align: "center" });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(6);
     doc.setTextColor(110, 110, 110);
-    doc.text(`Generated ${formatDateTime(new Date())}`, pageWidth - marginX, 8.5, { align: "right" });
-
-    doc.setDrawColor(...RC_NAVY);
-    doc.setLineWidth(0.6);
-    doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10.5);
-    doc.setTextColor(...RC_NAVY);
-    doc.text("EMERGENCY VISIT REPORT", pageWidth / 2, 31, { align: "center" });
+    doc.text(`Generated ${formatDateTime(new Date())}`, pageWidth - marginX, 31.5, { align: "right" });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
@@ -866,6 +1068,17 @@ export default function EmergencyVisitDetail() {
   const labOrdersList = ed.lab_orders || [];
   const medOrdersList = ed.medication_orders || [];
   const medOrdersTotal = medOrdersList.reduce((sum, m) => sum + Number(m.total_amount || 0), 0);
+
+  // Finds the lab order / procedure an invoice belongs to, so deleting the
+  // charge can also cancel that order. Anything else is a plain invoice.
+  const deleteTargetFor = (bill) => {
+    const same = (a) => a != null && String(a) === String(bill.id);
+    const lab = labOrdersList.find((o) => same(o.invoice));
+    if (lab) return { kind: "lab", item: lab };
+    const proc = proceduresList.find((p) => same(p.invoice));
+    if (proc) return { kind: "procedure", item: proc };
+    return { kind: "invoice", item: bill };
+  };
 
   const tabs = [
     { key: "vitals", label: "Vitals", icon: "bi-heart-pulse", count: vitalsList.length },
@@ -1489,6 +1702,8 @@ export default function EmergencyVisitDetail() {
                                   ? "badge-warning"
                                   : p.status === "IN_PROGRESS"
                                   ? "badge-info"
+                                  : p.status === "CANCELLED"
+                                  ? "badge-neutral"
                                   : "badge-success"
                               }`}
                             >
@@ -1609,7 +1824,7 @@ export default function EmergencyVisitDetail() {
                               {o.is_urgent && <span className="badge badge-danger">STAT</span>}
                             </div>
                             <div className="rx-item__detail">
-                              {o.clinical_notes || "—"} • {formatCurrency(o.test_price)}
+                              {o.clinical_notes || "—"} • {formatCurrency(o.amount ?? o.test_price)}
                               {o.invoice_status && o.invoice_status !== "PAID" && (
                                 <span className="text-muted"> • {o.invoice_status}</span>
                               )}
@@ -1633,6 +1848,16 @@ export default function EmergencyVisitDetail() {
                               <span className="badge-dot"></span>
                               {o.status}
                             </span>
+                            {o.invoice && o.status !== "CANCELLED" && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                title="Edit billed amount"
+                                onClick={() => openAmountEdit("lab", o)}
+                              >
+                                <i className="bi bi-cash-coin"></i>
+                              </button>
+                            )}
                             {isActive && o.status === "ORDERED" && (
                               <button
                                 type="button"
@@ -1672,15 +1897,31 @@ export default function EmergencyVisitDetail() {
                             <div className="rx-item__name">{m.medicine_name}</div>
                             <div className="rx-item__detail">
                               {m.dosage} • {m.route} • Qty: {m.quantity}
-                              {m.unit_price != null && <> • {formatCurrency(m.unit_price)} each</>}
+                              {m.line_amount != null ? (
+                                <> • custom price</>
+                              ) : (
+                                m.unit_price != null && <> • {formatCurrency(m.unit_price)} each</>
+                              )}
                             </div>
                           </div>
                           <div className="flex gap-2 align-items-center">
                             <strong>{formatCurrency(m.total_amount || 0)}</strong>
+                            {m.line_amount != null && <span className="badge badge-warning">Custom</span>}
                             <span className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}>
                               <span className="badge-dot"></span>
                               {m.is_active ? "Active" : "Complete"}
                             </span>
+                            {isActive && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                title={m.is_locked ? "Already given - cannot edit" : "Edit amount"}
+                                disabled={m.is_locked}
+                                onClick={() => openAmountEdit("med", m)}
+                              >
+                                <i className="bi bi-cash-coin"></i>
+                              </button>
+                            )}
                             {isActive && (
                               <button
                                 type="button"
@@ -1763,6 +2004,7 @@ export default function EmergencyVisitDetail() {
                               <th className="cell-numeric">Amount</th>
                               <th className="cell-numeric">Balance</th>
                               <th>Status</th>
+                              <th className="cell-actions"></th>
                             </tr>
                           </thead>
                           <tbody>
@@ -1786,6 +2028,33 @@ export default function EmergencyVisitDetail() {
                                     {inv.status}
                                   </span>
                                 </td>
+                                <td className="cell-actions">
+                                  <div className="flex gap-1 justify-end">
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      title="Edit amount"
+                                      onClick={() => openAmountEdit("invoice", inv)}
+                                    >
+                                      <i className="bi bi-pencil"></i>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm text-danger"
+                                      title="Delete charge"
+                                      onClick={() =>
+                                        setDeleteModal({
+                                          open: true,
+                                          bill: inv,
+                                          target: deleteTargetFor(inv),
+                                          reason: "",
+                                        })
+                                      }
+                                    >
+                                      <i className="bi bi-trash"></i>
+                                    </button>
+                                  </div>
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -1796,64 +2065,20 @@ export default function EmergencyVisitDetail() {
                         <button
                           type="button"
                           className="btn btn-secondary"
+                          onClick={() => setChargeModal({ ...EMPTY_CHARGE, open: true })}
+                        >
+                          <i className="bi bi-plus-lg me-1"></i> Add Charge
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
                           onClick={() => navigate("/billing/bulk-payment")}
                           disabled={Number(billing.balance) <= 0}
                         >
                           <i className="bi bi-cash-stack me-1"></i> Bulk Payment / Installments
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={goToBillingPayment}
-                          disabled={Number(billing.balance) <= 0}
-                        >
-                          <i className="bi bi-credit-card me-1"></i> Go to Billing / Take Payment
-                        </button>
+                        
                       </div>
-
-                      {isActive && (
-                        <>
-                          <h6
-                            className="text-sm font-semibold"
-                            style={{ marginTop: "var(--space-4)", marginBottom: "var(--space-2)" }}
-                          >
-                            Add Charge
-                          </h6>
-                          <form onSubmit={submitCharge}>
-                            <div className="field-row">
-                              <div className="field" style={{ marginBottom: 0, flex: 2 }}>
-                                <input
-                                  type="text"
-                                  className="input"
-                                  placeholder="Description"
-                                  value={chargeForm.description}
-                                  onChange={handleChargeChange("description")}
-                                  required
-                                />
-                              </div>
-                              <div className="field" style={{ marginBottom: 0, flex: 1 }}>
-                                <input
-                                  type="number"
-                                  className="input"
-                                  placeholder="Amount"
-                                  value={chargeForm.amount}
-                                  onChange={handleChargeChange("amount")}
-                                  required
-                                />
-                              </div>
-                              <div className="field" style={{ marginBottom: 0 }}>
-                                <button
-                                  type="submit"
-                                  className="btn btn-primary"
-                                  style={{ marginTop: "var(--space-3)" }}
-                                >
-                                  <i className="bi bi-plus-circle me-1"></i> Add Charge
-                                </button>
-                              </div>
-                            </div>
-                          </form>
-                        </>
-                      )}
                     </>
                   )}
                 </>
@@ -1988,6 +2213,237 @@ export default function EmergencyVisitDetail() {
           loadBilling();
         }}
       />
+
+      {/* Edit amount modal (medication line / lab order / any invoice) */}
+      <Modal
+        show={amountEdit.open}
+        onClose={() => {
+          if (!saving) closeAmountEdit();
+        }}
+        title={`Edit amount — ${amountEdit.label || ""}`}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeAmountEdit} disabled={saving}>
+              Cancel
+            </button>
+            {amountEdit.kind === "med" && amountEdit.item?.line_amount != null && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => saveAmountEdit(true)}
+                disabled={saving}
+              >
+                Use list price
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => saveAmountEdit(false)}
+              disabled={saving || !amountEdit.amount || (amountEdit.kind === "invoice" && !amountEdit.reason.trim())}
+            >
+              {saving ? <span className="spinner-border spinner-border-sm" /> : "Save amount"}
+            </button>
+          </>
+        }
+      >
+        {amountEdit.kind === "invoice" && (
+          <div className="field">
+            <label className="field-label" htmlFor="ed_edit_desc">
+              Description
+            </label>
+            <input
+              id="ed_edit_desc"
+              type="text"
+              className="input"
+              value={amountEdit.description}
+              onChange={(e) => setAmountEdit((p) => ({ ...p, description: e.target.value }))}
+            />
+          </div>
+        )}
+
+        <div className={`field${amountEdit.kind === "med" ? " mb-0" : ""}`}>
+          <label className="field-label" htmlFor="ed_edit_amount">
+            {amountEdit.kind === "med" ? "Total for this medication line (KES)" : "Amount (KES)"}
+          </label>
+          <input
+            id="ed_edit_amount"
+            type="number"
+            min="0.01"
+            step="0.01"
+            className="input"
+            value={amountEdit.amount}
+            onChange={(e) => setAmountEdit((p) => ({ ...p, amount: e.target.value }))}
+          />
+          {amountEdit.kind === "med" && (
+            <span className="field-hint">
+              Total for the whole line (e.g. 6 tablets sold for 100), not per tablet. It is billed when the dose is
+              given.
+            </span>
+          )}
+        </div>
+
+        {amountEdit.kind !== "med" && (
+          <div className="field mb-0">
+            <label className="field-label" htmlFor="ed_edit_reason">
+              Reason {amountEdit.kind === "invoice" ? <span className="required">*</span> : "(optional)"}
+            </label>
+            <input
+              id="ed_edit_reason"
+              type="text"
+              className="input"
+              placeholder="e.g. Negotiated price"
+              value={amountEdit.reason}
+              onChange={(e) => setAmountEdit((p) => ({ ...p, reason: e.target.value }))}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* Add charge modal — any invoice, on this visit */}
+      <Modal
+        show={chargeModal.open}
+        onClose={() => {
+          if (!saving) closeChargeModal();
+        }}
+        title="Add charge"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeChargeModal} disabled={saving}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={saveCharge}
+              disabled={
+                saving || !chargeModal.description.trim() || !chargeModal.amount || !chargeModal.reason.trim()
+              }
+            >
+              {saving ? <span className="spinner-border spinner-border-sm" /> : "Add charge"}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <label className="field-label" htmlFor="ed_charge_desc">
+            Description <span className="required">*</span>
+          </label>
+          <input
+            id="ed_charge_desc"
+            type="text"
+            className="input"
+            placeholder="e.g., Dressing materials, Oxygen, Ambulance fee"
+            value={chargeModal.description}
+            onChange={(e) => setChargeModal((p) => ({ ...p, description: e.target.value }))}
+          />
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="ed_charge_type">
+            Charge type
+          </label>
+          <select
+            id="ed_charge_type"
+            className="select"
+            value={chargeModal.source_type}
+            onChange={(e) => setChargeModal((p) => ({ ...p, source_type: e.target.value }))}
+          >
+            {CHARGE_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="ed_charge_amount">
+            Amount (KES) <span className="required">*</span>
+          </label>
+          <input
+            id="ed_charge_amount"
+            type="number"
+            min="0.01"
+            step="0.01"
+            className="input"
+            value={chargeModal.amount}
+            onChange={(e) => setChargeModal((p) => ({ ...p, amount: e.target.value }))}
+          />
+        </div>
+        <div className="field mb-0">
+          <label className="field-label" htmlFor="ed_charge_reason">
+            Reason <span className="required">*</span>
+          </label>
+          <input
+            id="ed_charge_reason"
+            type="text"
+            className="input"
+            placeholder="Why is this charge being added?"
+            value={chargeModal.reason}
+            onChange={(e) => setChargeModal((p) => ({ ...p, reason: e.target.value }))}
+          />
+          <span className="field-hint">
+            The charge is added to this visit's bill and recorded in the audit trail.
+          </span>
+        </div>
+      </Modal>
+
+      {/* Delete charge modal */}
+      <Modal
+        show={deleteModal.open}
+        onClose={() => {
+          if (!saving) closeDeleteModal();
+        }}
+        title="Delete charge"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeDeleteModal} disabled={saving}>
+              Keep it
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={confirmDelete}
+              disabled={saving || !deleteModal.reason.trim()}
+            >
+              {saving ? <span className="spinner-border spinner-border-sm" /> : "Delete charge"}
+            </button>
+          </>
+        }
+      >
+        {deleteModal.bill && (
+          <>
+            <p style={{ marginTop: 0 }}>
+              Delete <strong>{deleteModal.bill.invoice_number}</strong> — {deleteModal.bill.description} (
+              {formatCurrency(deleteModal.bill.amount)})?
+            </p>
+            {deleteModal.target &&
+              deleteModal.target.kind !== "invoice" &&
+              deleteModal.target.item.status === "ORDERED" && (
+                <p className="text-sm text-muted">
+                  This also cancels the {deleteModal.target.kind === "lab" ? "lab order" : "procedure"} it belongs
+                  to, so nothing is left running without a charge.
+                </p>
+              )}
+            <div className="field mb-0">
+              <label className="field-label" htmlFor="ed_delete_reason">
+                Reason <span className="required">*</span>
+              </label>
+              <input
+                id="ed_delete_reason"
+                type="text"
+                className="input"
+                placeholder="Why is this charge being deleted?"
+                value={deleteModal.reason}
+                onChange={(e) => setDeleteModal((p) => ({ ...p, reason: e.target.value }))}
+              />
+            </div>
+            <p className="text-xs text-muted" style={{ marginBottom: 0, marginTop: "var(--space-2)" }}>
+              If the patient has already paid something towards this charge, it can't be deleted until the payment
+              is refunded.
+            </p>
+          </>
+        )}
+      </Modal>
     </>
   );
 }

@@ -11,12 +11,46 @@ import ConfirmDialog from "../../components/ConfirmDialog";
 import { formatDate, formatDateTime, initials } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
 
-// Design constants aligned with HMIS Standard
-const BRAND_COLOR = [30, 64, 175]; // #1e40af
-const DARK_TEXT = [17, 24, 39]; // #111827
-const MUTED_COLOR = [107, 114, 128]; // #6b7280
-const LIGHT_BORDER = [229, 231, 235]; // #e5e7eb
-const LIGHT_FILL = [249, 250, 251]; // #f9fafb
+// ---------------------------------------------------------------------------
+// PATIENT LIST PDF — clinic details shown in the report header/footer
+// (same clinic format as the receipt / payments PDFs)
+// ---------------------------------------------------------------------------
+const CLINIC = {
+  name: "WELLNESS MEDICAL CLINIC",
+  subtitle: "(Kwa Dr. Gordon)", // ("" to hide)
+  addressLine1: "P.O BOX 80700, MOMBASA",
+  addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com",
+  motto: "YOUR HEALTH, OUR PRIORITY", // ("" to hide)
+  footerName: "Wellness Medical Clinic",
+  poweredBy: "Powered by Medicore (www.medicore.com)", // ("" to hide)
+};
+
+const NAVY = [31, 56, 100];
+const GREY = [242, 242, 242];
+const BORDER = [191, 191, 191];
+const BLACK = [0, 0, 0];
+const MUTED = [110, 110, 110];
+
+// Loads an image URL as a base64 PNG data URL (null if it fails)
+const getImageBase64 = (url) =>
+  new Promise((resolve) => {
+    if (!url) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = "Anonymous";
+    img.src = url;
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      try {
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+  });
 
 /**
  * Returns the National ID, or "N/A" for patients without one
@@ -92,19 +126,6 @@ export default function PatientList() {
   };
 
   /**
-   * Helper to load an image element into jsPDF
-   */
-  const loadImage = (src) => {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.crossOrigin = "Anonymous";
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = src;
-    });
-  };
-
-  /**
    * Helper to trigger browser download from a Blob
    */
   const downloadFile = (content, filename, mimeType) => {
@@ -120,144 +141,172 @@ export default function PatientList() {
   };
 
   /**
-   * Generate PDF Report for Patients List
+   * Generate PDF Report for Patients List (A4 portrait, clinic format)
    */
   const generatePdf = async (exportData) => {
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
+    const pageWidth = doc.internal.pageSize.getWidth(); // 210
+    const pageHeight = doc.internal.pageSize.getHeight(); // 297
     const margin = 12;
+    const year = new Date().getFullYear();
+    const footerLineY = pageHeight - 14;
 
-    // Load logo
-    const logoImg = await loadImage(medicoreLogo);
+    const logo = await getImageBase64(medicoreLogo);
 
-    if (logoImg) {
+    // --- Header: logo far LEFT, logo far RIGHT, clinic details centred ---
+    const LOGO_TOP = 8;
+    const LOGO_MAX_H = 15;
+    const LOGO_MAX_W = 26;
+
+    const drawLogo = (side) => {
+      if (!logo) return;
       try {
-        doc.addImage(logoImg, "PNG", margin, 10, 12, 12);
+        const props = doc.getImageProperties(logo);
+        const ratio = props.width / props.height || 1;
+        let w = LOGO_MAX_H * ratio;
+        let h = LOGO_MAX_H;
+        if (w > LOGO_MAX_W) {
+          w = LOGO_MAX_W;
+          h = w / ratio;
+        }
+        const x = side === "left" ? margin : pageWidth - margin - w;
+        doc.addImage(logo, "PNG", x, LOGO_TOP + (LOGO_MAX_H - h) / 2, w, h);
       } catch (e) {
         console.warn("Could not render logo in PDF:", e);
       }
+    };
+    drawLogo("left");
+    drawLogo("right");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14);
+    doc.setTextColor(...NAVY);
+    doc.text(CLINIC.name, pageWidth / 2, 13, { align: "center" });
+
+    if (CLINIC.subtitle) {
+      doc.setFontSize(8);
+      doc.text(CLINIC.subtitle, pageWidth / 2, 17.5, { align: "center" });
     }
-
-    const brandX = logoImg ? margin + 15 : margin;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(13);
-    doc.setTextColor(...DARK_TEXT);
-    doc.text("MEDICORE HOSPITAL", brandX, 15);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor(...MUTED_COLOR);
-    doc.text("Healthcare Management Information System", brandX, 19);
-
-    // Right Header
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10.5);
-    doc.setTextColor(...BRAND_COLOR);
-    doc.text("PATIENT RECORDS REPORT", pageWidth - margin, 15, { align: "right" });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
-    doc.setTextColor(...MUTED_COLOR);
-    doc.text(`Generated: ${formatDateTime(new Date())}`, pageWidth - margin, 19, { align: "right" });
+    doc.setTextColor(...BLACK);
+    doc.text(CLINIC.addressLine1, pageWidth / 2, 21.5, { align: "center" });
+    doc.text(CLINIC.addressLine2, pageWidth / 2, 25, { align: "center" });
 
-    // Accent Line
-    doc.setDrawColor(...BRAND_COLOR);
-    doc.setLineWidth(0.4);
-    doc.line(margin, 23, pageWidth - margin, 23);
+    if (CLINIC.motto) {
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(7);
+      doc.setTextColor(...MUTED);
+      doc.text(CLINIC.motto, pageWidth / 2, 28.5, { align: "center" });
+    }
 
-    let startY = 26;
+    doc.setDrawColor(...NAVY);
+    doc.setLineWidth(0.6);
+    doc.line(margin, 31, pageWidth - margin, 31);
 
-    // Filter Summary
+    // --- Title + generated date ---
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10.5);
+    doc.setTextColor(...NAVY);
+    doc.text("PATIENT RECORDS REPORT", pageWidth / 2, 37, { align: "center" });
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7);
+    doc.setTextColor(...MUTED);
+    doc.text(`Generated: ${formatDateTime(new Date())}`, pageWidth - margin, 37, { align: "right" });
+
+    // --- Filter / totals summary ---
     autoTable(doc, {
-      startY: startY,
+      startY: 40,
       theme: "plain",
       margin: { left: margin, right: margin },
-      styles: { fontSize: 7.5, cellPadding: 1.2, textColor: DARK_TEXT },
+      styles: { fontSize: 7.5, cellPadding: 1.2, textColor: BLACK },
       columnStyles: {
-        0: { fontStyle: "bold", textColor: MUTED_COLOR, cellWidth: 26 },
-        1: { cellWidth: 64 },
-        2: { fontStyle: "bold", textColor: MUTED_COLOR, cellWidth: 26 },
-        3: { cellWidth: 64 },
+        0: { fontStyle: "bold", textColor: MUTED, cellWidth: 26 },
+        1: { cellWidth: 67 },
+        2: { fontStyle: "bold", textColor: MUTED, cellWidth: 26 },
+        3: { cellWidth: 67 },
       },
-      body: [
-        [
-          "Search Query:", search || "All Patients",
-          "Total Records:", `${exportData.length} patient(s)`
-        ]
-      ]
+      body: [["Search Query:", search || "All Patients", "Total Records:", `${exportData.length} patient(s)`]],
     });
 
-    startY = doc.lastAutoTable.finalY + 4;
+    const startY = doc.lastAutoTable.finalY + 4;
 
-    const tableColumns = [
-      { header: "Hospital #", dataKey: "hospital_number" },
-      { header: "Full Name", dataKey: "full_name" },
-      { header: "Branch", dataKey: "home_branch_name" },
-      { header: "Gender", dataKey: "gender" },
-      { header: "Age", dataKey: "age" },
-      { header: "Phone", dataKey: "phone" },
-      { header: "National ID", dataKey: "national_id" },
-      { header: "Registered", dataKey: "created_at" },
-    ];
-
-    const tableRows = exportData.map((p) => ({
-      hospital_number: p.hospital_number || "-",
-      full_name: p.full_name || "-",
-      home_branch_name: p.home_branch_name || "-",
-      gender: p.gender || "-",
-      age: p.age ? String(p.age) : "-",
-      phone: p.phone || "-",
-      national_id: nationalIdOrNA(p.national_id),
-      created_at: formatDate(p.created_at) || "-",
-    }));
-
+    // --- Patients table (widths add up to 186 mm; long text wraps, nothing is cut off) ---
     autoTable(doc, {
-      startY: startY,
-      columns: tableColumns,
-      body: tableRows,
-      margin: { left: margin, right: margin, bottom: 18 },
+      startY,
+      head: [["Hospital #", "Full Name", "Branch", "Gender", "Age", "Phone", "National ID", "Registered"]],
+      body: exportData.map((p) => [
+        p.hospital_number || "-",
+        p.full_name || "-",
+        p.home_branch_name || "-",
+        p.gender || "-",
+        p.age ? String(p.age) : "-",
+        p.phone || "-",
+        nationalIdOrNA(p.national_id),
+        formatDate(p.created_at) || "-",
+      ]),
+      margin: { top: 14, left: margin, right: margin, bottom: 20 },
+      tableWidth: pageWidth - margin * 2,
+      theme: "grid",
       styles: {
-        fontSize: 7.5,
-        cellPadding: 1.5,
-        textColor: DARK_TEXT,
+        font: "helvetica",
+        fontSize: 7.2,
+        cellPadding: 1.4,
+        textColor: BLACK,
+        lineColor: BORDER,
+        lineWidth: 0.2,
         valign: "middle",
-        overflow: "ellipsize",
+        overflow: "linebreak",
       },
       headStyles: {
-        fillColor: BRAND_COLOR,
+        fillColor: NAVY,
         textColor: [255, 255, 255],
         fontStyle: "bold",
-        fontSize: 8,
-        cellPadding: 1.8,
+        fontSize: 7.5,
+        lineColor: NAVY,
       },
-      alternateRowStyles: {
-        fillColor: LIGHT_FILL,
-      },
+      alternateRowStyles: { fillColor: GREY },
       columnStyles: {
-        0: { cellWidth: 32, minCellWidth: 32, fontStyle: "bold" }, // Hospital #
-        1: { cellWidth: 38, fontStyle: "bold" },                   // Patient Name
-        2: { cellWidth: 24 },                                      // Branch
-        3: { cellWidth: 16 },                                      // Gender
-        4: { cellWidth: 12 },                                      // Age
-        5: { cellWidth: 26 },                                      // Phone
-        6: { cellWidth: 22 },                                      // National ID
-        7: { cellWidth: 20 },                                      // Registered Date
-      },
-      didDrawPage: (data) => {
-        const pageCount = doc.internal.getNumberOfPages();
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(7);
-        doc.setTextColor(...MUTED_COLOR);
-
-        doc.setDrawColor(...LIGHT_BORDER);
-        doc.setLineWidth(0.3);
-        doc.line(margin, pageHeight - 10, pageWidth - margin, pageHeight - 10);
-
-        doc.text("Confidential - Official Patient Records Summary", margin, pageHeight - 6);
-        doc.text(`Page ${data.pageNumber} of ${pageCount}`, pageWidth - margin, pageHeight - 6, { align: "right" });
+        0: { cellWidth: 30, fontStyle: "bold" }, // Hospital #
+        1: { cellWidth: 36, fontStyle: "bold" }, // Full Name
+        2: { cellWidth: 22 }, // Branch
+        3: { cellWidth: 14 }, // Gender
+        4: { cellWidth: 10 }, // Age
+        5: { cellWidth: 26 }, // Phone
+        6: { cellWidth: 24 }, // National ID
+        7: { cellWidth: 24 }, // Registered
       },
     });
+
+    // --- Footer on every page ---
+    const totalPages = doc.internal.getNumberOfPages();
+    for (let p = 1; p <= totalPages; p++) {
+      doc.setPage(p);
+
+      doc.setDrawColor(...BLACK);
+      doc.setLineWidth(0.15);
+      doc.line(margin, footerLineY, pageWidth - margin, footerLineY);
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6.5);
+      doc.setTextColor(...BLACK);
+      doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, margin, footerLineY + 4);
+
+      if (CLINIC.poweredBy) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(6);
+        doc.setTextColor(90, 90, 90);
+        doc.text(CLINIC.poweredBy, pageWidth - margin, footerLineY + 4, { align: "right" });
+      }
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6);
+      doc.setTextColor(90, 90, 90);
+      doc.text("Confidential - Official Patient Records Summary", margin, footerLineY + 8);
+      doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, footerLineY + 8, { align: "right" });
+    }
 
     return doc;
   };

@@ -627,11 +627,13 @@ table {
   transform: translateZ(0);
 }
 
+/* Left: toggle + breadcrumbs. Takes leftover space and is the part that shrinks. */
 .navbar__left {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 56px;
 }
 
 .navbar__toggle {
@@ -639,6 +641,7 @@ table {
   place-items: center;
   width: 36px;
   height: 36px;
+  flex-shrink: 0;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   transition: background var(--duration-fast) var(--ease-standard);
@@ -649,6 +652,8 @@ table {
   color: var(--text-primary);
 }
 
+/* ---- Breadcrumbs (truncate with "…" instead of pushing other items) ---- */
+
 .navbar__breadcrumbs {
   display: flex;
   align-items: center;
@@ -656,6 +661,8 @@ table {
   font-size: var(--fs-sm);
   color: var(--text-secondary);
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .navbar__breadcrumbs .is-current {
@@ -663,10 +670,35 @@ table {
   font-weight: var(--fw-medium);
 }
 
+.navbar__crumb {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.navbar__crumb-sep {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.navbar__crumb > a,
+.navbar__crumb > .is-current {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Right-hand actions: never shrink ---- */
+
 .navbar__right {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  flex-shrink: 0;
 }
 
 .navbar__icon-btn {
@@ -728,7 +760,6 @@ table {
   }
 }
 
-
 .navbar__user-name {
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
@@ -736,7 +767,6 @@ table {
   line-height: 1.2;
   display: block;
 }
-
 
 .navbar__user-role {
   font-size: var(--fs-2xs);
@@ -748,8 +778,11 @@ table {
   margin-top: 1px;
 }
 
+/* ---- Search: keeps a real width, only shrinks a little ---- */
+
 .navbar__search {
-  flex: 1;
+  flex: 0 1 420px;
+  min-width: 140px;
   max-width: 420px;
   margin: 0 var(--space-4);
 }
@@ -784,7 +817,6 @@ table {
 .navbar__search .dropdown-item {
   align-items: flex-start;
 }
-
 
 /* ==========================================================================
    6. SIDEBAR

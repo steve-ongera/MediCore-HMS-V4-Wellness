@@ -194,13 +194,20 @@ class EmergencyMedicationOrder(BaseModel):
     dosage = models.CharField(max_length=100)
     route = models.CharField(max_length=20, choices=EmergencyMedicationRoute.choices, default=EmergencyMedicationRoute.IV)
     quantity = models.PositiveIntegerField(default=1)
+    # Agreed total for the WHOLE line (e.g. 6 tablets sold for KES 100).
+    # NULL = use the normal list price (unit_price x quantity).
+    line_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(0.01)],
+        help_text="Agreed total for this whole line. Overrides unit price x quantity when set.",
+    )
     is_active = models.BooleanField(default=True)
     ordered_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="emergency_medication_orders_placed")
     ordered_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "emergency_medication_orders"
-        
+
     @property
     def last_administered_at(self):
         last = self.administrations.filter(status="GIVEN").order_by("-administered_at").first()
@@ -314,3 +321,5 @@ class EmergencyDiagnosis(BaseModel):
 
     def __str__(self):
         return f"{self.code} - {self.emergency_visit.visit_number}"
+
+

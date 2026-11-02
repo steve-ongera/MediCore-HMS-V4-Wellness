@@ -18,27 +18,28 @@ const NAV_GROUPS = [
   },
   {
     label: "Front Desk",
-    roles: [ROLES.RECEPTIONIST],
+    roles: [ROLES.RECEPTIONIST, ROLES.DOCTOR],
     links: [
       { to: "/patients", label: "Patients", icon: "bi-people" },
       { to: "/patients/register", label: "Register Patient", icon: "bi-person-plus" },
       { to: "/visits/register", label: "Register Visit", icon: "bi-clipboard2-plus" },
-      { to: "/visits", label: "Visit List", icon: "bi-list-ul" },
+      { to: "/visits", label: "Visit List", icon: "bi-list-ul", roles: [ROLES.RECEPTIONIST] },
     ],
   },
   {
     label: "Billing",
-    roles: [ROLES.CASHIER],
+    roles: [ROLES.CASHIER, ROLES.PHARMACIST, ROLES.DOCTOR],
     links: [
-      // { to: "/billing", label: "Billing", icon: "bi-cash-stack" },
-      { to: "/billing/bulk-payment", label: "Bulk Payment", icon: "bi-stack" },
-      { to: "/billing/bulk-payments", label: "Bulk Payments List", icon: "bi-list-ul" },
-      { to: "/billing/walk-in-sale", label: "Walk-in Sale / POS", icon: "bi-bag-check" },
+      // Cashier, Pharmacist and Doctor can use every billing screen
+      { to: "/billing/bulk-payment", label: "Bulk Payment", icon: "bi-stack", roles: [ROLES.CASHIER, ROLES.PHARMACIST, ROLES.DOCTOR] },
+      { to: "/billing/bulk-payments", label: "Bulk Payments List", icon: "bi-list-ul", roles: [ROLES.CASHIER, ROLES.PHARMACIST, ROLES.DOCTOR] },
+      { to: "/billing/walk-in-sale", label: "Walk-in Sale / POS", icon: "bi-bag-check", roles: [ROLES.CASHIER, ROLES.PHARMACIST, ROLES.DOCTOR] },
       { to: "/bill-adjustments", label: "Waive / Discount", icon: "bi-percent", roles: [ROLES.DOCTOR, ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.GROUP_ADMIN] },
+      // No `roles` -> inherits the group's, so doctors see it too
       { to: "/billing/payments", label: "Payments", icon: "bi-receipt" },
-      { to: "/billing/till", label: "Cash Till", icon: "bi-safe", roles: [ROLES.CASHIER] },
-      { to: "/billing/request-refund", label: "Request Refund", icon: "bi-arrow-counterclockwise", roles: [ROLES.CASHIER] },
-      { to: "/billing/qr-scanner", label: "QR Code Scanner", icon: "bi-qr-code-scan" },
+      { to: "/billing/till", label: "Cash Till", icon: "bi-safe", roles: [ROLES.CASHIER, ROLES.PHARMACIST, ROLES.DOCTOR] },
+      { to: "/billing/request-refund", label: "Request Refund", icon: "bi-arrow-counterclockwise", roles: [ROLES.CASHIER, ROLES.DOCTOR] },
+      { to: "/billing/qr-scanner", label: "QR Code Scanner", icon: "bi-qr-code-scan", roles: [ROLES.CASHIER, ROLES.PHARMACIST, ROLES.DOCTOR] },
     ],
   },
   {
@@ -48,7 +49,7 @@ const NAV_GROUPS = [
       { to: "/nurse", label: "Triage / Vitals", icon: "bi-heart-pulse", roles: [ ROLES.NURSE, ROLES.DOCTOR] },
       { to: "/doctor", label: "My Queue", icon: "bi-clipboard2-pulse", roles: [ROLES.DOCTOR] },
       { to: "/doctor/consultations", label: "Consultations", icon: "bi-journal-medical", roles: [ROLES.DOCTOR] },
-     
+
     ],
   },
   {
@@ -98,15 +99,17 @@ const NAV_GROUPS = [
   },
   {
     label: "Pharmacy",
-    roles: [ROLES.PHARMACIST],
+    roles: [ROLES.PHARMACIST, ROLES.DOCTOR],
     links: [
+      // No `roles` -> inherits the group's, so doctors see these three
       { to: "/pharmacy", label: "Pharmacy", icon: "bi-capsule" },
+      { to: "/pharmacy/admission-orders", label: "Admission Medicine Orders", icon: "bi-hospital" },
+      { to: "/pharmacy/emergency-orders", label: "Emergency Medicine Orders", icon: "bi-heart-pulse-fill" },
+      // Pharmacist / Procurement only
       { to: "/inventory", label: "Inventory", icon: "bi-box-seam", roles: [ROLES.PHARMACIST] },
       { to: "/suppliers", label: "Suppliers", icon: "bi-truck", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
       { to: "/pharmacy/reports", label: "My Reports", icon: "bi-graph-up", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
       { to: "/pharmacy/alerts", label: "Expiry & Stock Alerts", icon: "bi-exclamation-triangle", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
-      { to: "/pharmacy/admission-orders", label: "Admission Medicine Orders", icon: "bi-hospital" },
-      { to: "/pharmacy/emergency-orders", label: "Emergency Medicine Orders", icon: "bi-heart-pulse-fill" },
     ],
   },
   {
@@ -407,6 +410,21 @@ const NAV_GROUPS = [
   },
 ];
 
+// Role-specific ordering of sidebar groups. Groups listed here appear first,
+// in exactly this order; every other group keeps its original NAV_GROUPS
+// order and follows after them. Roles not listed here use the default order.
+const ROLE_GROUP_PRIORITY = {
+  [ROLES.DOCTOR]: [
+    "Overview",
+    "Front Desk",
+    "Clinical",
+    "Pharmacy",
+    "Billing",
+    "Emergency",
+    "Inpatient",
+  ],
+};
+
 // A group only becomes a collapsible dropdown once a given user can
 // actually see more than this many links in it.
 const COLLAPSE_THRESHOLD = 2;
@@ -504,7 +522,7 @@ export default function Sidebar({ onNavigate, onClose }) {
   );
 
   const visibleGroups = useMemo(() => {
-    return NAV_GROUPS.map((group) => {
+    const groups = NAV_GROUPS.map((group) => {
       const visibleLinks = group.links.filter(
         (link) => canSee(link.roles ?? group.roles) && isPathEnabled(link.to)
       );
@@ -515,6 +533,20 @@ export default function Sidebar({ onNavigate, onClose }) {
       };
       // Groups left with zero links are dropped, so the whole section disappears.
     }).filter((group) => group.visibleLinks.length > 0);
+
+    // Apply role-specific priority ordering (e.g. doctors). Listed groups
+    // come first in the listed order; the rest keep their original order.
+    const priority = ROLE_GROUP_PRIORITY[user?.role];
+    if (!priority) return groups;
+
+    const rank = (label) => {
+      const i = priority.indexOf(label);
+      return i === -1 ? priority.length : i;
+    };
+    return groups
+      .map((group, originalIndex) => ({ group, originalIndex }))
+      .sort((a, b) => rank(a.group.label) - rank(b.group.label) || a.originalIndex - b.originalIndex)
+      .map(({ group }) => group);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, disabledPaths]);
 

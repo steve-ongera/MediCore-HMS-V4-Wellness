@@ -1,3 +1,40 @@
+# api/views.py
+#
+# DRF views / viewsets for the hospital management API.
+#
+# Sections (in order):
+#    1. Imports + role constants + shared helpers
+#    2. BaseModelViewSet        - parent of almost every viewset
+#    3. Auth                    - login, OTP, logout, me, change password
+#    4. Users + Departments
+#    5. Follow-up helpers       - free follow-up window logic
+#    6. Patients
+#    7. Visits
+#    8. Billing                 - invoices, payments, unified payments feed
+#    9. Queue + Triage (vitals)
+#   10. ICD-10
+#   11. Consultation + Prescriptions + previous (carry-over) records
+#   12. Laboratory
+#   13. Radiology
+#   14. Pharmacy / inventory   - medicines, batches, stock, dispensing
+#   15. Walk-in / OTC sales
+#   16. Audit log + unified transactions
+#   17. Dashboard & Reports
+#   18. Bill adjustments + bulk payments + QR verification
+#   19. IT support dashboard
+#
+# Conventions used throughout:
+#   * `get_accessible_branch_ids(user)` returns None for GROUP_ADMIN / superuser
+#     (can see every branch) or a list of branch ids the user may access.
+#     Querysets are filtered with it so staff only see their own branch's data.
+#   * Deletes are soft deletes (see BaseModel.soft_delete) - nothing clinical
+#     or financial is ever hard-deleted.
+#   * Several imports below appear more than once (the file grew over time).
+#     They are harmless and are intentionally left untouched.
+
+# ---------------------------------------------------------------------------
+# Imports
+# ---------------------------------------------------------------------------
 from datetime import date, timedelta
 from api.pagination import AllOrPaginated
 from django.contrib.auth import authenticate
@@ -13,6 +50,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView  # noqa: F401 (re-exported via urls)
 from django.core.exceptions import ValidationError
 from rest_framework import mixins
+from django.shortcuts import get_object_or_404
 from api.billing import settle_zero_invoice
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, SAFE_METHODS
@@ -28,7 +66,7 @@ from api.models import (
     Prescription, LabTestCatalog, LabOrder, LabOrderStatus, LabResult,
     RadiologyTestCatalog, RadiologyOrder, RadiologyOrderStatus, RadiologyResult,
     Supplier, Medicine, MedicineBatch, StockTransaction, StockTransactionType,
-    PharmacyDispense, AuditLog, InvoiceSourceType, OTCSale, OTCSaleItem, BulkPayment , BulkPaymentLine , BillAdjustmentApproval , BillAdjustmentStatus,
+    PharmacyDispense, AuditLog, InvoiceSourceType, OTCSale, OTCSaleItem, BulkPayment, BulkPaymentLine, BillAdjustmentApproval, BillAdjustmentStatus,
     PreviousConsultationRecord
 )
 from api.models import Patient, Visit, ConsultationDiagnosis, ICD10Code
@@ -53,9 +91,9 @@ from api.serializers import (
     RadiologyTestCatalogSerializer, RadiologyOrderSerializer, RadiologyResultSerializer,
     SupplierSerializer, MedicineSerializer, MedicineBatchSerializer, StockTransactionSerializer,
     PharmacyDispenseSerializer, AuditLogSerializer, OTCSaleSerializer, OTCSaleCreateSerializer,
-    TransactionSerializer, CreateBulkPaymentSerializer, BulkPaymentLineSerializer , BulkPaymentSerializer , PrepareDispenseSerializer,
-    ConsultationCompleteSerializer, QuickAddMedicineSerializer , QuickAddLabTestSerializer , SetMedicineStockSerializer , QuickAddICD10Serializer,
-    BillAdjustmentApprovalSerializer ,  CreateBillAdjustmentSerializer , 
+    TransactionSerializer, CreateBulkPaymentSerializer, BulkPaymentLineSerializer, BulkPaymentSerializer, PrepareDispenseSerializer,
+    ConsultationCompleteSerializer, QuickAddMedicineSerializer, QuickAddLabTestSerializer, SetMedicineStockSerializer, QuickAddICD10Serializer,
+    BillAdjustmentApprovalSerializer, CreateBillAdjustmentSerializer,
 )
 from api.utils import generate_qr_code
 from datetime import date, timedelta
@@ -68,7 +106,7 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from api.models import ConsultationProcedure, InvoiceSourceType
-from api.serializers import AddConsultationProcedureSerializer, ConsultationProcedureSerializer , ConsultationHistorySerializer
+from api.serializers import AddConsultationProcedureSerializer, ConsultationProcedureSerializer, ConsultationHistorySerializer
 from licensing.permissions import WithinPatientLimit
 
 from datetime import date, timedelta
@@ -81,18 +119,27 @@ from api.models import Medicine
 from branches.mixins import BranchScopedViewSetMixin
 
 
+# ---------------------------------------------------------------------------
+# Role constants
+# Which roles may perform which actions. Used by permission checks in the
+# viewsets below.
+# ---------------------------------------------------------------------------
+
+# Roles allowed to edit medicine details (price, name, visibility).
 MEDICINE_EDIT_ROLES = (
     Role.DOCTOR, Role.NURSE, Role.PHARMACIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
 )
 
+# Roles allowed to change a prescription.
 PRESCRIPTION_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
 
 # Roles allowed to read a patient's full past consultation notes.
 CONSULTATION_HISTORY_ROLES = (
     Role.DOCTOR, Role.NURSE, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
-    Role.HEALTH_RECORDS_OFFICER, Role.MEDICAL_RECORDS_OFFICER, Role.PHARMACIST ,
+    Role.HEALTH_RECORDS_OFFICER, Role.MEDICAL_RECORDS_OFFICER, Role.PHARMACIST,
 )
 
+# Roles allowed to add / edit lab tests in the lab catalogue.
 LAB_CATALOG_EDIT_ROLES = (
     Role.DOCTOR, Role.NURSE, Role.LAB_TECHNOLOGIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
 )
@@ -102,18 +149,92 @@ PATIENT_BILLING_ROLES = (
     Role.DOCTOR, Role.NURSE, Role.CASHIER, Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
 )
 
+# Roles allowed to edit the contents of a consultation, delete prescriptions,
+# or mark a prescribed medicine as available / unavailable.
+CONSULTATION_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+PRESCRIPTION_DELETE_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+PRESCRIPTION_AVAILABILITY_ROLES = (Role.PHARMACIST, Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+
+
+def cancel_invoice_for_removal(invoice):
+    """
+    Used when a billed item (procedure / lab / radiology order) is removed.
+    Refuses if the patient has already paid something towards it, so money
+    is never silently orphaned — a refund has to go through the refund flow.
+    """
+    if invoice is None:
+        return
+    if invoice.amount_paid > 0:
+        raise ValidationError({
+            "detail": (
+                f"Invoice {invoice.invoice_number} already has KES {invoice.amount_paid} paid towards it. "
+                "Refund the payment first, then remove this item."
+            )
+        })
+    invoice.status = "CANCELLED"
+    invoice.save(update_fields=["status"])
+
+
+def adjust_order_invoice_amount(request, order):
+    """
+    A doctor / admin changes the billed amount of a lab or radiology order.
+    The order's invoice is updated and the change is written to InvoiceAdjustment
+    (who / when / why / old -> new). Never allowed below what has already been paid.
+    """
+    from api.models import InvoiceAdjustment
+ 
+    if request.user.role not in CONSULTATION_EDIT_ROLES:
+        raise PermissionDenied("Only a doctor or administrator can change a billed amount.")
+    if not order.invoice_id:
+        raise ValidationError({"detail": "This order has no invoice to adjust."})
+ 
+    try:
+        amount = Decimal(str(request.data.get("amount")))
+    except Exception:
+        raise ValidationError({"amount": "Enter a valid amount."})
+    if amount <= 0:
+        raise ValidationError({"amount": "Amount must be greater than 0."})
+    reason = (request.data.get("reason") or "").strip() or "Amount edited from consultation"
+ 
+    with transaction.atomic():
+        # Lock the row so two people can't edit the same invoice at once.
+        invoice = Invoice.objects.select_for_update().get(pk=order.invoice_id)
+        if invoice.status == InvoiceStatus.CANCELLED:
+            raise ValidationError({"detail": "This invoice has been cancelled and can't be edited."})
+        if amount < invoice.amount_paid:
+            raise ValidationError({"amount": (
+                f"KES {invoice.amount_paid} has already been paid, so the amount can't be set lower "
+                f"than that. Refund the payment first."
+            )})
+ 
+        old_amount = invoice.amount
+        invoice.amount = amount
+        invoice.save(update_fields=["amount"])
+        invoice.recalculate_status()
+ 
+        InvoiceAdjustment.objects.create(
+            invoice=invoice, action="AMOUNT_CHANGED", performed_by=request.user, reason=reason,
+            old_amount=old_amount, new_amount=amount,
+            old_description=invoice.description, new_description=invoice.description,
+        )
+    return invoice
+
 # ---------------------------------------------------------------------------
 # Base ViewSet: keeps thread-local user in sync (for audit signals) and
 # gives every subclass search + ordering + pagination + filtering for free.
 # ---------------------------------------------------------------------------
 class BaseModelViewSet(viewsets.ModelViewSet):
+    """Parent of almost every viewset: authenticated by default, audit-aware, soft-delete only."""
+
     permission_classes = [IsAuthenticated]
 
     def initial(self, request, *args, **kwargs):
+        """Run DRF's usual checks, then store the current user in thread-local storage for the audit-log signals."""
         super().initial(request, *args, **kwargs)
         set_current_user(request.user)
 
     def perform_destroy(self, instance):
+        """Soft-delete instead of removing the row."""
         # Global soft-delete: never hard-delete clinical/financial records.
         instance.soft_delete()
 
@@ -153,25 +274,29 @@ class LoginView(APIView):
 
         user = authenticate(request, username=username, password=password)
 
+        # Wrong credentials: record the failed attempt (may lock the account) and log it.
         if user is None:
             from api.models import User
             existing_user = User.objects.filter(username=username).first()
             lockout = record_failed_attempt(existing_user, request, reason=LoginAttemptStatus.FAILED_PASSWORD)
             log_audit_event(AuditEventType.FAILED_LOGIN, user=existing_user, request=request,
-                             description="Failed login — incorrect password.")
+                            description="Failed login — incorrect password.")
             return Response({"success": False, "errors": {"detail": "Invalid username or password."}}, status=status.HTTP_401_UNAUTHORIZED)
 
+        # Correct credentials, but the account is locked from earlier failed attempts.
         lockout = AccountLockout.objects.filter(user=user).first()
         if lockout and lockout.is_locked:
             log_audit_event(AuditEventType.FAILED_LOGIN, user=user, request=request,
-                             description="Login blocked — account locked.")
+                            description="Login blocked — account locked.")
             return Response(
                 {"success": False, "errors": {"detail": "This account is locked due to repeated failed login attempts. Contact your administrator."}},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Successful password check clears any previous failed-attempt counter.
         reset_lockout(user)
 
+        # Development mode: skip the OTP step and issue tokens straight away.
         if settings.DEBUG:
             refresh = RefreshToken.for_user(user)
             session = start_session(user, request, refresh_jti=str(refresh["jti"]))
@@ -182,6 +307,7 @@ class LoginView(APIView):
                 "user": UserSerializer(user).data,
             })
 
+        # Production: send an OTP; tokens are issued later by VerifyOTPView.
         create_and_send_otp(user, request)
         return Response({"success": True, "otp_required": True, "user_id": str(user.id)})
 
@@ -201,10 +327,11 @@ class VerifyOTPView(APIView):
         if not user:
             return Response({"success": False, "errors": {"detail": "Invalid session — please log in again."}}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Wrong / expired code: count it as a failed attempt and log it.
         if not verify_otp(user, code):
             record_failed_attempt(user, request, reason=LoginAttemptStatus.FAILED_OTP)
             log_audit_event(AuditEventType.FAILED_LOGIN, user=user, request=request,
-                             description="Failed login — incorrect or expired OTP.")
+                            description="Failed login — incorrect or expired OTP.")
             return Response({"success": False, "errors": {"detail": "Invalid or expired code."}}, status=status.HTTP_400_BAD_REQUEST)
 
         refresh = RefreshToken.for_user(user)
@@ -219,6 +346,7 @@ class VerifyOTPView(APIView):
 
 
 class ResendOTPView(APIView):
+    """POST /api/auth/resend-otp/  { user_id } — sends a fresh login OTP to the user."""
     permission_classes = []
     authentication_classes = []
 
@@ -232,16 +360,20 @@ class ResendOTPView(APIView):
 
 
 class LogoutView(APIView):
+    """POST /api/auth/logout/  { refresh } — blacklists the refresh token and closes the user's active session."""
+
     def post(self, request):
         from security.models import UserSession
         from security.services import end_session
 
+        # Blacklist the refresh token; ignore errors (already expired / invalid).
         refresh_token = request.data.get("refresh")
         try:
             RefreshToken(refresh_token).blacklist()
         except Exception:
             pass
 
+        # Close the user's most recent active session record.
         session = UserSession.objects.filter(user=request.user, is_active=True).order_by("-login_at").first()
         if session:
             end_session(session, request=request)
@@ -250,6 +382,7 @@ class LogoutView(APIView):
 
 
 class MeView(APIView):
+    """GET /api/auth/me/ — returns the currently logged-in user."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -288,11 +421,13 @@ class UserViewSet(BaseModelViewSet):
     ordering_fields = ["first_name", "date_joined"]
 
     def get_serializer_class(self):
+        """Use the password-aware serializer when creating a user."""
         if self.action == "create":
             return UserCreateSerializer
         return UserSerializer
 
     def get_queryset(self):
+        """Branch-scoped: staff only see users from their accessible branches."""
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
@@ -301,6 +436,7 @@ class UserViewSet(BaseModelViewSet):
         return qs.filter(branch_id__in=accessible)
 
     def perform_create(self, serializer):
+        """Set the new user's branch server-side (GROUP_ADMIN must pick one; others get their own)."""
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
 
@@ -316,6 +452,7 @@ class UserViewSet(BaseModelViewSet):
         serializer.save(branch_id=self.request.user.branch_id)
 
     def perform_update(self, serializer):
+        """Update a user; branch-scoped admins can never move a user to another branch."""
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
 
@@ -361,6 +498,8 @@ class UserViewSet(BaseModelViewSet):
 # Departments (lookup table)
 # ---------------------------------------------------------------------------
 class DepartmentViewSet(BaseModelViewSet):
+    """Departments. Read access is open (feeds dropdowns); changes need authentication and are branch-checked."""
+
     queryset = Department.objects.select_related("branch", "head_of_department").filter(is_active=True)
     serializer_class = DepartmentSerializer
     search_fields = ["name"]
@@ -376,6 +515,7 @@ class DepartmentViewSet(BaseModelViewSet):
         return [IsAuthenticated()]
 
     def get_queryset(self):
+        """Branch-scoped department list."""
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
@@ -384,6 +524,7 @@ class DepartmentViewSet(BaseModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        """Set the department's branch server-side (GROUP_ADMIN must provide one)."""
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
         if accessible is None:
@@ -395,6 +536,7 @@ class DepartmentViewSet(BaseModelViewSet):
         serializer.save(branch_id=branch_id)
 
     def perform_update(self, serializer):
+        """Block edits to a department that belongs to a branch the user can't access."""
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
         if accessible is not None and serializer.instance.branch_id and serializer.instance.branch_id not in accessible:
@@ -406,6 +548,7 @@ class DepartmentViewSet(BaseModelViewSet):
 # Follow-up (free consultation) helpers
 # ---------------------------------------------------------------------------
 def _active_follow_up_windows(branch_id):
+    """Base queryset of completed, PAID consultations whose free follow-up window is still open at a branch."""
     return (
         Consultation.objects.filter(
             visit__branch_id=branch_id,
@@ -438,6 +581,7 @@ def follow_up_windows(patient, branch_id, department=None):
 
 
 def follow_up_payload(consultation, today):
+    """Turn a consultation into the small dict the frontend shows for a follow-up window."""
     dept = consultation.visit.department
     return {
         "department": str(dept.id),
@@ -472,6 +616,7 @@ def follow_up_windows_by_patient(patients_qs, branch_id):
 
 
 def follow_up_branch_id(request):
+    """Branch to check follow-up windows against: GROUP_ADMIN may pass ?branch=, others use their own."""
     from branches.permissions import get_accessible_branch_ids
     accessible = get_accessible_branch_ids(request.user)
     if accessible is None:
@@ -482,15 +627,18 @@ def follow_up_branch_id(request):
 # ---------------------------------------------------------------------------
 # Patients
 # ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Replace the existing PatientViewSet class in api/views.py with this one.
-# Everything it uses (follow_up_windows, follow_up_windows_by_patient,
-# follow_up_payload, follow_up_branch_id, serializers, etc.) is already
-# defined/imported above it in your file.
-# ---------------------------------------------------------------------------
+# NOTE: PatientViewSet relies on the follow-up helpers defined just above
+# (follow_up_windows, follow_up_windows_by_patient, follow_up_payload,
+# follow_up_branch_id) and on the serializers imported at the top of the file.
 
 class PatientViewSet(BaseModelViewSet):
-    permission_classes = [IsAuthenticated, WithinPatientLimit]
+    """
+    Patient records. The record itself is group-wide (any branch can search
+    and open it); only the day-to-day LIST is branch-scoped, and only the
+    patient's home branch can edit or delete them.
+    """
+
+    permission_classes = [IsAuthenticated]
     queryset = Patient.objects.all().order_by("-created_at")
     serializer_class = PatientSerializer
     filterset_class = PatientFilter
@@ -518,6 +666,7 @@ class PatientViewSet(BaseModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        """Register a patient, setting created_by and home_branch server-side."""
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
         if accessible is None:
@@ -551,10 +700,12 @@ class PatientViewSet(BaseModelViewSet):
             )
 
     def perform_update(self, serializer):
+        """Update a patient after checking branch write access."""
         self._check_branch_write_access(serializer.instance)
         serializer.save()
 
     def perform_destroy(self, instance):
+        """Soft-delete a patient after checking branch write access."""
         # Branch check first, then the usual global soft-delete pattern.
         self._check_branch_write_access(instance)
         instance.soft_delete()
@@ -614,6 +765,7 @@ class PatientViewSet(BaseModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="visits")
     def visits(self, request, pk=None):
+        """All of this patient's visits, newest first."""
         # No branch filtering — a patient's visit history is group-wide,
         # same reasoning as retrieve/search/summary above.
         patient = self.get_object()
@@ -671,6 +823,7 @@ class PatientViewSet(BaseModelViewSet):
 
         patient = self.get_object()
 
+        # select_related / prefetch_related keep this to a handful of queries.
         qs = (
             Consultation.objects.filter(visit__patient=patient)
             .select_related("visit__patient", "visit__branch", "visit__department",
@@ -685,10 +838,12 @@ class PatientViewSet(BaseModelViewSet):
             .order_by("-started_at")
         )
 
+        # Optional: leave out the visit currently being worked on.
         exclude_visit = request.query_params.get("exclude_visit")
         if exclude_visit:
             qs = qs.exclude(visit_id=exclude_visit)
 
+        # Optional: cap the number of consultations returned.
         try:
             limit = int(request.query_params.get("limit", 0))
         except (TypeError, ValueError):
@@ -706,8 +861,7 @@ class PatientViewSet(BaseModelViewSet):
             "consultations": consultations,
         })
 
-
-    @action(detail=True, methods=["get"], url_path="billing") 
+    @action(detail=True, methods=["get"], url_path="billing")
     def billing(self, request, pk=None):
         """
         GET /patients/{id}/billing/
@@ -751,15 +905,19 @@ class PatientViewSet(BaseModelViewSet):
             for inv in invoices
         ]
         return Response({"patient": str(patient.id), "invoices": rows})
-        
-        
+
+
 class AllergyViewSet(BaseModelViewSet):
+    """CRUD for patient allergies (filter with ?patient=)."""
+
     queryset = Allergy.objects.all()
     serializer_class = AllergySerializer
     filterset_fields = ["patient"]
 
 
 class MedicalHistoryNoteViewSet(BaseModelViewSet):
+    """CRUD for patient medical-history notes (filter with ?patient=)."""
+
     queryset = MedicalHistoryNote.objects.all()
     serializer_class = MedicalHistoryNoteSerializer
     filterset_fields = ["patient"]
@@ -769,6 +927,12 @@ class MedicalHistoryNoteViewSet(BaseModelViewSet):
 # Visits
 # ---------------------------------------------------------------------------
 class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
+    """
+    Patient visits (branch-scoped). Creating a visit also: decides whether it
+    is a free follow-up or a carry-over from the old system, auto-settles a
+    free consultation invoice, and puts the patient in the nurse queue.
+    """
+
     queryset = (
         Visit.objects.select_related("patient", "department", "doctor", "branch")
         .prefetch_related("invoices")
@@ -783,15 +947,18 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def perform_create(self, serializer):
+        """Register a visit: resolve branch, follow-up / carry-over rules, billing and queue entry."""
         from decimal import Decimal
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
 
+        # Branch is set server-side (GROUP_ADMIN may specify one).
         if accessible is None:
             branch_id = self.request.data.get("branch") or self.request.user.branch_id
         else:
             branch_id = self.request.user.branch_id
 
+        # Look for an open free follow-up window for this patient + department.
         patient = serializer.validated_data["patient"]
         department = serializer.validated_data["department"]
         original = follow_up_windows(patient, branch_id, department=department).first()
@@ -800,7 +967,7 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
         carryover_raw = self.request.data.get("carryover")
         carryover = None
         if carryover_raw:
-            if self.request.user.role not in (Role.RECEPTIONIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN):
+            if self.request.user.role not in (Role.RECEPTIONIST, Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN):
                 raise PermissionDenied("You are not permitted to register visits from previous records.")
             if original:
                 raise ValidationError({
@@ -815,6 +982,7 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
             ).exists():
                 raise ValidationError({"carryover": "This previous consultation was already carried over."})
 
+        # Free visits get a frozen KES 0 consultation fee.
         follow_up_fields = {}
         if original:
             follow_up_fields = {
@@ -852,6 +1020,7 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
                 )
                 create_previous_records_invoice(patient, visit, record)
 
+            # Every new visit starts in the nurse queue.
             QueueEntry.objects.get_or_create(
                 visit=visit, queue_type=QueueType.NURSE,
                 defaults={"patient": visit.patient, "status": QueueStatus.WAITING},
@@ -860,6 +1029,7 @@ class VisitViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
         return visit
 
     def perform_destroy(self, instance):
+        """Soft-delete the visit."""
         # Soft-delete via BaseModel's existing pattern, not a hard delete —
         # matches every other module's destroy behavior in this system.
         instance.soft_delete()
@@ -891,16 +1061,42 @@ from rest_framework.response import Response
 from django.db.models import Sum, Count, Q, F
 from django.db.models.functions import Coalesce
 
+# ---------------------------------------------------------------------------
+# Billing — InvoiceViewSet
+#
+# Used by the Bulk Payment screen:
+#   POST /invoices/{id}/adjust-amount/  { amount, description?, reason }
+#   POST /invoices/{id}/cancel/         { reason }                (the "Delete" button)
+#   POST /invoices/add-charge/          { patient, description, amount, source_type, reason }
+#
+# Every change is written to InvoiceAdjustment (who / when / why / old -> new),
+# and the two integrity rules below keep the books consistent:
+#   * an invoice can't be set lower than what has already been paid on it
+#   * an invoice with money paid on it can't be deleted (refund it first)
+# ---------------------------------------------------------------------------
+
+# Roles allowed to edit / delete / add invoices. Tighten this tuple if you want
+# only e.g. accountants and admins to be able to do it.
+INVOICE_ADJUST_ROLES = (
+     Role.DOCTOR, Role.CASHIER, Role.ACCOUNTANT, Role.PHARMACIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
+)
+
 
 class InvoiceViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
+    """
+    Invoices (branch-scoped). Invoices are system-generated, so the list is
+    read-only; changes go through the adjust-amount / cancel / add-charge actions.
+    """
+
     queryset = Invoice.objects.select_related("patient", "visit").all().order_by("-created_at")
     serializer_class = InvoiceSerializer
     filterset_class = InvoiceFilter
     search_fields = ["invoice_number", "patient__full_name"]
-    http_method_names = ["get", "post", "head", "options"]  # invoices are system-generated, not hand-edited
+    http_method_names = ["get", "post", "head", "options"]  # invoices are system-generated; changes go through the actions below
 
     @action(detail=False, methods=["get"])
     def summary(self, request):
+        """Totals (count, billed, paid, outstanding, per-status counts) for the current filters."""
         # Same filtering/search DRF already applies to the list endpoint —
         # so stats always match whatever search/status filter is active,
         # aggregated over ALL matching rows, not just the current page.
@@ -919,7 +1115,178 @@ class InvoiceViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
         )
         return Response(aggregates)
 
+    # -- helpers -----------------------------------------------------------------
+    def _require_adjuster(self, request):
+        """Only roles in INVOICE_ADJUST_ROLES may change invoices."""
+        if request.user.role not in INVOICE_ADJUST_ROLES:
+            raise PermissionDenied("You are not permitted to change invoices.")
+
+    def _get_invoice_for_change(self, request, pk):
+        """
+        Finds an invoice the user is allowed to work on. An invoice counts as
+        accessible when its own branch OR its visit's branch is one of the
+        user's branches. Emergency (and other system-raised) invoices can end up
+        with an empty / different branch of their own while their visit is
+        correctly at the user's branch; the normal branch filter would 404 them.
+        """
+        from branches.permissions import get_accessible_branch_ids
+
+        qs = Invoice.objects.select_related("patient", "visit")
+        accessible = get_accessible_branch_ids(request.user)
+        if accessible is not None:  # None = GROUP_ADMIN / superuser, sees every branch
+            qs = qs.filter(Q(branch_id__in=accessible) | Q(visit__branch_id__in=accessible))
+        invoice = get_object_or_404(qs, pk=pk)
+        self.check_object_permissions(request, invoice)
+        return invoice
+
+    # -- edit the amount (and optionally the description) -------------------------
+    @action(detail=True, methods=["post"], url_path="adjust-amount")
+    def adjust_amount(self, request, pk=None):
+        """Change an invoice's amount (and optionally description), with a mandatory reason and audit record."""
+        from api.models import InvoiceAdjustment
+        from api.serializers import InvoiceAmountEditSerializer
+
+        self._require_adjuster(request)
+        invoice = self._get_invoice_for_change(request, pk)
+
+        serializer = InvoiceAmountEditSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        with transaction.atomic():
+            # Lock the row so two people can't edit the same invoice at once.
+            invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            if invoice.status == InvoiceStatus.CANCELLED:
+                raise ValidationError({"detail": "This invoice has been deleted and can't be edited."})
+            if d["amount"] < invoice.amount_paid:
+                raise ValidationError({"amount": (
+                    f"KES {invoice.amount_paid} has already been paid on this invoice, so the "
+                    f"amount can't be set lower than that. Refund the payment first."
+                )})
+
+            old_amount, old_description = invoice.amount, invoice.description
+            invoice.amount = d["amount"]
+            invoice.description = (d.get("description") or "").strip() or invoice.description
+            invoice.save(update_fields=["amount", "description"])
+            invoice.recalculate_status()
+
+            InvoiceAdjustment.objects.create(
+                invoice=invoice, action="AMOUNT_CHANGED", performed_by=request.user, reason=d["reason"],
+                old_amount=old_amount, new_amount=invoice.amount,
+                old_description=old_description, new_description=invoice.description,
+            )
+
+        return Response(InvoiceSerializer(invoice, context={"request": request}).data)
+
+    # -- delete (cancel) an invoice -----------------------------------------------
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        """Cancel ("delete") an invoice that has no payments on it, with a mandatory reason and audit record."""
+        from api.models import InvoiceAdjustment
+        from api.serializers import InvoiceCancelSerializer
+
+        self._require_adjuster(request)
+        invoice = self._get_invoice_for_change(request, pk)
+
+        serializer = InvoiceCancelSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        with transaction.atomic():
+            invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            if invoice.status == InvoiceStatus.CANCELLED:
+                raise ValidationError({"detail": "This invoice has already been deleted."})
+            if invoice.amount_paid > 0:
+                raise ValidationError({"detail": (
+                    f"Invoice {invoice.invoice_number} already has KES {invoice.amount_paid} paid towards it. "
+                    f"Refund the payment first, then delete the invoice."
+                )})
+
+            invoice.status = InvoiceStatus.CANCELLED
+            invoice.save(update_fields=["status"])
+
+            InvoiceAdjustment.objects.create(
+                invoice=invoice, action="CANCELLED", performed_by=request.user, reason=d["reason"],
+                old_amount=invoice.amount, new_amount=None,
+                old_description=invoice.description, new_description=invoice.description,
+            )
+
+        return Response(InvoiceSerializer(invoice, context={"request": request}).data)
+
+    # -- bill something that is missing -------------------------------------------
+    @action(detail=False, methods=["post"], url_path="add-charge")
+    def add_charge(self, request):
+        """
+        POST /invoices/add-charge/
+        { patient, visit?, description, amount, source_type, reason }
+        Raise a new invoice (optionally on a specific visit), with a mandatory
+        reason and an audit record.
+        """
+        from api.models import InvoiceAdjustment
+        from api.serializers import InvoiceAddChargeSerializer
+        from branches.permissions import get_accessible_branch_ids
+
+        self._require_adjuster(request)
+
+        serializer = InvoiceAddChargeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        patient = Patient.objects.filter(pk=d["patient"]).first()
+        if not patient:
+            raise ValidationError({"patient": "Patient not found."})
+
+        visit = None
+        visit_id = request.data.get("visit")
+        if visit_id:
+            visit = Visit.objects.filter(pk=visit_id, patient=patient).first()
+            if not visit:
+                raise ValidationError({"visit": "Visit not found for this patient."})
+            accessible = get_accessible_branch_ids(request.user)
+            if accessible is not None and visit.branch_id not in accessible:
+                raise PermissionDenied("This visit belongs to a different branch.")
+            branch_id = visit.branch_id
+        else:
+            branch_id = adjustment_branch_id(request)
+
+        with transaction.atomic():
+            invoice = Invoice.objects.create(
+                patient=patient, visit=visit, branch_id=branch_id, source_type=d["source_type"],
+                description=d["description"], amount=d["amount"],
+            )
+            InvoiceAdjustment.objects.create(
+                invoice=invoice, action="CREATED", performed_by=request.user, reason=d["reason"],
+                old_amount=None, new_amount=invoice.amount,
+                old_description="", new_description=invoice.description,
+            )
+
+        return Response(InvoiceSerializer(invoice, context={"request": request}).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"], url_path="adjustments")
+    def adjustments(self, request, pk=None):
+        """Change history for one invoice (who, when, why, old -> new)."""
+        invoice = self._get_invoice_for_change(request, pk)
+        return Response([
+            {
+                "id": str(a.id),
+                "action": a.action,
+                "old_amount": str(a.old_amount) if a.old_amount is not None else None,
+                "new_amount": str(a.new_amount) if a.new_amount is not None else None,
+                "old_description": a.old_description,
+                "new_description": a.new_description,
+                "reason": a.reason,
+                "performed_by": a.performed_by.get_full_name() if a.performed_by else None,
+                "performed_at": a.created_at,
+            }
+            for a in invoice.adjustments.select_related("performed_by")
+        ])
+
+
+    
+
 class PaymentViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
+    """Single-invoice payments (branch-scoped, immutable once made). Requires an open till."""
+
     permission_classes = [IsCashierOrAccountant, RequiresOpenTill]
     queryset = Payment.objects.select_related("invoice", "cashier", "branch").order_by("-paid_at", "-id").all()
     serializer_class = PaymentSerializer
@@ -928,6 +1295,7 @@ class PaymentViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
     http_method_names = ["get", "post", "head", "options"]  # payments are immutable once made
 
     def perform_create(self, serializer):
+        """Record the payment, attach a receipt QR code, and notify the cashier."""
         payment = serializer.save(cashier=self.request.user)
 
         # Generate a printable QR code encoding the receipt number + amount,
@@ -978,9 +1346,170 @@ class PaymentViewSet(BranchScopedViewSetMixin, BaseModelViewSet):
 
 
 # ---------------------------------------------------------------------------
+# Unified payments feed: hospital Payments + walk-in OTC sales in ONE list
+# ---------------------------------------------------------------------------
+class PaymentsFeedView(APIView):
+    """
+    GET /api/payments-feed/ (see urls) — a single, paginated, newest-first list
+    merging hospital Payments and walk-in OTC sales, with totals for the active
+    filters (source, method, date range, search). Branch-scoped.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.utils.dateparse import parse_date
+        from rest_framework.exceptions import ValidationError
+        from branches.permissions import get_accessible_branch_ids
+
+        accessible = get_accessible_branch_ids(request.user)
+        params = request.query_params
+
+        source = (params.get("source") or "").upper()
+        method = (params.get("method") or "").upper()
+        search = (params.get("search") or "").strip()
+
+        def parse_day(name):
+            """Parse a YYYY-MM-DD query param into a date (None if absent, 400 if malformed)."""
+            raw = params.get(name)
+            if not raw:
+                return None
+            day = parse_date(raw)
+            if day is None:
+                raise ValidationError({name: "Use the date format YYYY-MM-DD."})
+            return day
+
+        date_from = parse_day("date_from")
+        date_to = parse_day("date_to")
+        if date_from and date_to and date_from > date_to:
+            raise ValidationError({"date_to": "The 'To' date cannot be before the 'From' date."})
+
+        # Pagination params (page_size capped at 200).
+        try:
+            page = max(int(params.get("page", 1)), 1)
+            page_size = min(max(int(params.get("page_size", 20)), 1), 200)
+        except (TypeError, ValueError):
+            page, page_size = 1, 20
+
+        # Which sources to include (an unknown ?source= value includes both).
+        include_hospital = source in ("", "HOSPITAL") or source not in ("HOSPITAL", "OTC")
+        include_otc = source in ("", "OTC") or source not in ("HOSPITAL", "OTC")
+
+        # Hospital payments. Zero-amount rows (created for discount/waiver-only
+        # settlements) are not money received, so they are left out.
+        payments = (
+            Payment.objects.filter(amount__gt=0)
+            .select_related("invoice__patient", "cashier", "branch")
+            if include_hospital else Payment.objects.none()
+        )
+        sales = (
+            OTCSale.objects.select_related("served_by", "branch")
+            if include_otc else OTCSale.objects.none()
+        )
+
+        # Apply branch scope + filters to both sources.
+        if accessible is not None:
+            payments = payments.filter(branch_id__in=accessible)
+            sales = sales.filter(branch_id__in=accessible)
+        if date_from:
+            payments = payments.filter(paid_at__date__gte=date_from)
+            sales = sales.filter(sold_at__date__gte=date_from)
+        if date_to:
+            payments = payments.filter(paid_at__date__lte=date_to)
+            sales = sales.filter(sold_at__date__lte=date_to)
+        if method:
+            payments = payments.filter(method=method)
+            sales = sales.filter(payment_method=method)
+        if search:
+            payments = payments.filter(
+                Q(receipt_number__icontains=search)
+                | Q(invoice__invoice_number__icontains=search)
+                | Q(invoice__patient__full_name__icontains=search)
+                | Q(reference_number__icontains=search)
+            )
+            sales = sales.filter(
+                Q(sale_number__icontains=search)
+                | Q(customer_name__icontains=search)
+                | Q(customer_phone__icontains=search)
+                | Q(reference_number__icontains=search)
+            )
+
+        # ---- totals for the active filters (all pages, not just this one) ----
+        zero = Decimal("0")
+        h = payments.order_by().aggregate(t=Sum("amount"), c=Count("id"))
+        o = sales.order_by().aggregate(t=Sum("amount_paid"), c=Count("id"))
+        hospital_total, hospital_count = h["t"] or zero, h["c"] or 0
+        otc_total, otc_count = o["t"] or zero, o["c"] or 0
+
+        by_method = {}
+        for qs, method_field, amount_field in (
+            (payments, "method", "amount"),
+            (sales, "payment_method", "amount_paid"),
+        ):
+            for row in qs.order_by().values(method_field).annotate(t=Sum(amount_field)):
+                key = row[method_field]
+                by_method[key] = by_method.get(key, zero) + (row["t"] or zero)
+
+        # ---- one page of the merged, newest-first list ----------------------
+        # Fetch enough rows from each source to fill the requested page,
+        # merge them, sort by time, then slice out just this page.
+        needed = page * page_size
+        rows = []
+        for pay in payments.order_by("-paid_at", "-id")[:needed]:
+            rows.append({
+                "id": str(pay.id),
+                "source": "HOSPITAL",
+                "receipt_number": pay.receipt_number,
+                "invoice_number": pay.invoice.invoice_number if pay.invoice_id else None,
+                "party_name": pay.invoice.patient.full_name if pay.invoice_id else None,
+                "branch_name": pay.branch.name if pay.branch_id else None,
+                "amount": str(pay.amount),
+                "method": pay.method,
+                "reference_number": pay.reference_number,
+                "served_by": pay.cashier.get_full_name() if pay.cashier else None,
+                "occurred_at": pay.paid_at,
+            })
+        for sale in sales.order_by("-sold_at", "-id")[:needed]:
+            rows.append({
+                "id": str(sale.id),
+                "source": "OTC",
+                "receipt_number": sale.sale_number,
+                "invoice_number": None,
+                "party_name": sale.customer_name or "Walk-in Customer",
+                "branch_name": sale.branch.name if sale.branch_id else None,
+                "amount": str(sale.amount_paid),
+                "method": sale.payment_method,
+                "reference_number": sale.reference_number,
+                "served_by": sale.served_by.get_full_name() if sale.served_by else None,
+                "occurred_at": sale.sold_at,
+            })
+        rows.sort(key=lambda r: r["occurred_at"], reverse=True)
+        start = (page - 1) * page_size
+        rows = rows[start:start + page_size]
+
+        return Response({
+            "count": hospital_count + otc_count,
+            "page": page,
+            "page_size": page_size,
+            "results": rows,
+            "summary": {
+                "total_amount": str(hospital_total + otc_total),
+                "total_count": hospital_count + otc_count,
+                "by_source": {
+                    "HOSPITAL": {"amount": str(hospital_total), "count": hospital_count},
+                    "OTC": {"amount": str(otc_total), "count": otc_count},
+                },
+                "by_method": {k: str(v) for k, v in by_method.items()},
+            },
+        })
+
+
+# ---------------------------------------------------------------------------
 # Queue Management
 # ---------------------------------------------------------------------------
 class QueueEntryViewSet(BaseModelViewSet):
+    """Active queue entries (completed / cancelled are hidden), scoped to the user's branch."""
+
     queryset = (
         QueueEntry.objects.select_related("patient", "visit", "visit__branch", "assigned_to")
         .prefetch_related("visit__invoices")
@@ -1004,6 +1533,7 @@ class QueueEntryViewSet(BaseModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="call-next")
     def call_next(self, request, pk=None):
+        """Call a patient in: assigns it to the caller and moves it to 'with nurse' or 'consulting'."""
         entry = self.get_object()
         entry.status = QueueStatus.WITH_NURSE if entry.queue_type == QueueType.NURSE else QueueStatus.CONSULTING
         entry.assigned_to = request.user
@@ -1023,11 +1553,14 @@ class QueueEntryViewSet(BaseModelViewSet):
 # Triage / Vitals
 # ---------------------------------------------------------------------------
 class VitalSignsViewSet(BaseModelViewSet):
+    """Triage vitals. Saving vitals moves the patient from the nurse queue to the doctor queue."""
+
     queryset = VitalSigns.objects.select_related("visit").all()
     serializer_class = VitalSignsSerializer
     filterset_fields = ["visit"]
 
     def perform_create(self, serializer):
+        """Save vitals, complete the nurse queue entry and open a doctor queue entry."""
         vitals = serializer.save(recorded_by=self.request.user)
         # Move patient from Nurse queue -> Waiting Doctor, and open the doctor queue.
         QueueEntry.objects.filter(visit=vitals.visit, queue_type=QueueType.NURSE).update(
@@ -1040,10 +1573,45 @@ class VitalSignsViewSet(BaseModelViewSet):
         vitals.visit.status = VisitStatus.IN_QUEUE
         vitals.visit.save(update_fields=["status"])
 
+    
+    @action(detail=False, methods=["get"], url_path="latest")
+    def latest(self, request):
+        """
+        GET /vitals/latest/?patient=<uuid>&exclude_visit=<uuid>
+        The patient's most recent vitals from an EARLIER visit, so the nurse
+        can pre-fill the triage form and only update what changed.
+        Group-wide, like the rest of the patient record.
+        """
+        patient_id = request.query_params.get("patient")
+        if not patient_id:
+            return Response({"detail": "patient query param is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        qs = VitalSigns.objects.filter(visit__patient_id=patient_id).select_related("visit")
+        exclude_visit = request.query_params.get("exclude_visit")
+        if exclude_visit:
+            qs = qs.exclude(visit_id=exclude_visit)
+
+        last = qs.order_by("-recorded_at").first()
+        if not last:
+            return Response({"found": False})
+
+        fields = [
+            "weight_kg", "height_cm", "temperature_c", "pulse_bpm", "respiratory_rate",
+            "bp_systolic", "bp_diastolic", "oxygen_saturation",
+        ]
+        return Response({
+            "found": True,
+            "visit_number": last.visit.visit_number,
+            "recorded_at": last.recorded_at,
+            "vitals": {f: (str(getattr(last, f)) if getattr(last, f) is not None else None) for f in fields},
+        })
+
 
 # ---------------------------------------------------------------------------
 # ICD-10
 # ---------------------------------------------------------------------------
+
+# Roles allowed to add a missing ICD-10 code to the catalogue.
 ICD10_ADD_ROLES = (
     Role.DOCTOR, Role.NURSE, Role.SUPER_ADMIN, Role.GROUP_ADMIN,
     Role.HEALTH_RECORDS_OFFICER, Role.MEDICAL_RECORDS_OFFICER,
@@ -1060,12 +1628,15 @@ class CanAddIcd10Code(BasePermission):
 
 
 class DuplicateIcd10Error(APIException):
+    """409 returned when quick-adding an ICD-10 code that already exists."""
     status_code = status.HTTP_409_CONFLICT
     default_detail = "This ICD-10 code already exists."
     default_code = "duplicate_icd10"
 
 
 class ICD10CodeViewSet(BaseModelViewSet):
+    """ICD-10 diagnosis codes: catalogue, autocomplete search and quick-add."""
+
     queryset = ICD10Code.objects.all()
     serializer_class = ICD10CodeSerializer
     permission_classes = []
@@ -1077,6 +1648,7 @@ class ICD10CodeViewSet(BaseModelViewSet):
     AUTOCOMPLETE_SEARCH_LIMIT = 30
 
     def get_permissions(self):
+        """autocomplete needs login; quick-add needs login + an allowed role."""
         if self.action == "autocomplete":
             return [IsAuthenticated()]
         if self.action == "quick_add":
@@ -1105,8 +1677,10 @@ class ICD10CodeViewSet(BaseModelViewSet):
         results = ICD10Code.objects.all()
 
         if query:
+            # Every typed word must appear in the code or description.
             for term in query.split():
                 results = results.filter(Q(code__icontains=term) | Q(description__icontains=term))
+            # Rank: exact code (0) -> code starts with query (1) -> everything else (2).
             results = results.annotate(
                 rank=Case(
                     When(code__iexact=query, then=Value(0)),
@@ -1145,6 +1719,12 @@ class ICD10CodeViewSet(BaseModelViewSet):
 # Consultation
 # ---------------------------------------------------------------------------
 class ConsultationViewSet(BaseModelViewSet):
+    """
+    The doctor's consultation: notes, diagnoses (add / remove / set primary),
+    pause / resume / complete (with optional free follow-up window), and
+    billable procedures. Branch-scoped through the visit.
+    """
+
     queryset = Consultation.objects.select_related("visit__patient", "visit__branch", "doctor").order_by("-started_at")
     serializer_class = ConsultationSerializer
     filterset_fields = ["status", "doctor", "visit"]
@@ -1165,6 +1745,7 @@ class ConsultationViewSet(BaseModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        """Start a consultation (or return the existing one for the visit) and update visit + queue status."""
         visit = serializer.validated_data["visit"]
         existing = Consultation.objects.filter(visit=visit).first()
         if existing:
@@ -1178,8 +1759,16 @@ class ConsultationViewSet(BaseModelViewSet):
             status=QueueStatus.CONSULTING, assigned_to=self.request.user
         )
 
+    # -- guard used by every "edit the contents" action below ----------------
+    def _require_edit_role(self, request):
+        """Only doctors and admins may edit a consultation's contents."""
+        if request.user.role not in CONSULTATION_EDIT_ROLES:
+            raise PermissionDenied("Only a doctor or administrator can edit a consultation.")
+
+    # -- diagnoses -------------------------------------------------------------
     @action(detail=True, methods=["post"], url_path="add-diagnosis")
     def add_diagnosis(self, request, pk=None):
+        """Attach (or update) an ICD-10 diagnosis on this consultation."""
         consultation = self.get_object()
         icd10_code = request.data.get("icd10_code")
         is_primary = request.data.get("is_primary", False)
@@ -1194,8 +1783,49 @@ class ConsultationViewSet(BaseModelViewSet):
         )
         return Response(ConsultationDiagnosisSerializer(diagnosis).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["post"], url_path="remove-diagnosis")
+    def remove_diagnosis(self, request, pk=None):
+        """POST /consultations/{id}/remove-diagnosis/  { diagnosis_id }"""
+        self._require_edit_role(request)
+        consultation = self.get_object()
+        diagnosis = ConsultationDiagnosis.objects.filter(
+            consultation=consultation, pk=request.data.get("diagnosis_id")
+        ).first()
+        if not diagnosis:
+            return Response({"detail": "Diagnosis not found on this consultation."}, status=status.HTTP_404_NOT_FOUND)
+
+        was_primary = diagnosis.is_primary
+        diagnosis.delete()  # plain model (no soft delete)
+
+        # Never leave a consultation with diagnoses but no primary one.
+        if was_primary:
+            nxt = ConsultationDiagnosis.objects.filter(consultation=consultation).first()
+            if nxt:
+                nxt.is_primary = True
+                nxt.save(update_fields=["is_primary"])
+        return Response({"success": True})
+
+    @action(detail=True, methods=["post"], url_path="set-primary-diagnosis")
+    def set_primary_diagnosis(self, request, pk=None):
+        """POST /consultations/{id}/set-primary-diagnosis/  { diagnosis_id }"""
+        self._require_edit_role(request)
+        consultation = self.get_object()
+        diagnosis = ConsultationDiagnosis.objects.filter(
+            consultation=consultation, pk=request.data.get("diagnosis_id")
+        ).first()
+        if not diagnosis:
+            return Response({"detail": "Diagnosis not found on this consultation."}, status=status.HTTP_404_NOT_FOUND)
+
+        with transaction.atomic():
+            ConsultationDiagnosis.objects.filter(consultation=consultation).update(is_primary=False)
+            diagnosis.is_primary = True
+            diagnosis.save(update_fields=["is_primary"])
+        return Response(ConsultationDiagnosisSerializer(diagnosis).data)
+
+    # -- pause / resume / complete ---------------------------------------------
     @action(detail=True, methods=["post"], url_path="pause")
     def pause(self, request, pk=None):
+        """Pause the consultation (e.g. waiting for lab) with a reason and optional notes."""
         consultation = self.get_object()
         serializer = ConsultationPauseSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1207,6 +1837,7 @@ class ConsultationViewSet(BaseModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="resume")
     def resume(self, request, pk=None):
+        """Resume a paused consultation and clear the pause reason / notes."""
         consultation = self.get_object()
         consultation.status = ConsultationStatus.IN_PROGRESS
         consultation.pause_reason = ""
@@ -1244,6 +1875,7 @@ class ConsultationViewSet(BaseModelViewSet):
         consultation.save()
         return Response(ConsultationSerializer(consultation).data)
 
+    # -- procedures --------------------------------------------------------------
     @action(detail=True, methods=["post"], url_path="add-procedure")
     def add_procedure(self, request, pk=None):
         """Records a procedure performed during this consultation and bills it immediately against the visit."""
@@ -1267,11 +1899,71 @@ class ConsultationViewSet(BaseModelViewSet):
 
         return Response(ConsultationProcedureSerializer(procedure).data, status=status.HTTP_201_CREATED)
 
+    @action(
+        detail=True, methods=["patch", "delete"],
+        url_path=r"procedures/(?P<procedure_id>[^/.]+)",
+    )
+    def procedure_detail(self, request, pk=None, procedure_id=None):
+        """
+        PATCH  /consultations/{id}/procedures/{procedure_id}/  { description, amount }
+               -> changes the procedure; its invoice follows.
+        DELETE /consultations/{id}/procedures/{procedure_id}/
+               -> removes it and cancels its invoice.
+        Either is refused if the patient has already paid more than the new
+        amount (or anything at all, for a delete) — refund first.
+        """
+        self._require_edit_role(request)
+        consultation = self.get_object()
+        procedure = ConsultationProcedure.objects.filter(consultation=consultation, pk=procedure_id).first()
+        if not procedure:
+            return Response({"detail": "Procedure not found on this consultation."}, status=status.HTTP_404_NOT_FOUND)
 
+        invoice = procedure.invoice
+
+        # DELETE: cancel the invoice (if nothing paid) and soft-delete the procedure.
+        if request.method == "DELETE":
+            with transaction.atomic():
+                cancel_invoice_for_removal(invoice)
+                procedure.soft_delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        # PATCH: change the description / amount and keep the invoice in step.
+        serializer = AddConsultationProcedureSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        if invoice and data["amount"] < invoice.amount_paid:
+            raise ValidationError({
+                "amount": f"The patient has already paid KES {invoice.amount_paid} towards this procedure; "
+                          f"the amount can't be set lower than that."
+            })
+
+        with transaction.atomic():
+            procedure.description = data["description"]
+            procedure.amount = data["amount"]
+            procedure.save(update_fields=["description", "amount"])
+            if invoice:
+                invoice.amount = data["amount"]
+                invoice.description = f"Procedure - {data['description']} ({consultation.visit.visit_number})"
+                invoice.save(update_fields=["amount", "description"])
+                invoice.recalculate_status()
+
+        return Response(ConsultationProcedureSerializer(procedure).data)
+
+
+# Redefinition of the constant declared at the top of the file (same value).
 PRESCRIPTION_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
 
 
+# ===========================================================================
+# Prescriptions
+# ===========================================================================
 class PrescriptionViewSet(BaseModelViewSet):
+    """
+    Prescriptions (branch-scoped through the visit). Once pharmacy has
+    processed a prescription it is locked and can no longer be changed.
+    """
+
     queryset = Prescription.objects.select_related(
         "medicine", "consultation", "consultation__visit", "consultation__visit__branch"
     ).all()
@@ -1280,6 +1972,7 @@ class PrescriptionViewSet(BaseModelViewSet):
     search_fields = ["medicine__name"]
 
     def get_queryset(self):
+        """Branch-scoped prescription list."""
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
@@ -1288,12 +1981,14 @@ class PrescriptionViewSet(BaseModelViewSet):
         return qs
 
     def _guard(self, rx, roles, message):
+        """Reject if the user's role isn't in `roles`, or if the prescription is already dispensed / has a dispense record."""
         if self.request.user.role not in roles:
             raise PermissionDenied(message)
         if rx.is_dispensed or getattr(rx, "dispense", None) is not None:
             raise ValidationError({"detail": "Pharmacy has already processed this prescription, so it can no longer be changed."})
 
     def perform_update(self, serializer):
+        """Edit a prescription. Swapping to a stocked medicine clears the 'unavailable' flag."""
         rx = serializer.instance
         self._guard(rx, PRESCRIPTION_EDIT_ROLES, "Only a doctor, pharmacist or administrator can change a prescription.")
         serializer.validated_data.pop("consultation", None)  # never move a prescription to another consultation
@@ -1307,6 +2002,7 @@ class PrescriptionViewSet(BaseModelViewSet):
         serializer.save(**extra)
 
     def perform_destroy(self, instance):
+        """Soft-delete a prescription (doctor / admin only, and only before pharmacy processes it)."""
         self._guard(instance, PRESCRIPTION_DELETE_ROLES, "Only a doctor or administrator can delete a prescription.")
         instance.soft_delete()
 
@@ -1325,6 +2021,7 @@ class PrescriptionViewSet(BaseModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="restore-availability")
     def restore_availability(self, request, pk=None):
+        """Undo mark-unavailable: the medicine can be billed and dispensed again."""
         rx = self.get_object()
         self._guard(rx, PRESCRIPTION_AVAILABILITY_ROLES, "Only pharmacy staff can change this.")
         rx.is_unavailable = False
@@ -1335,8 +2032,9 @@ class PrescriptionViewSet(BaseModelViewSet):
         return Response(PrescriptionSerializer(rx).data)
 
 
-
 class PreviousConsultationRecordViewSet(BaseModelViewSet):
+    """Read-only list of consultations carried over from the old system (created via visit registration only)."""
+
     queryset = PreviousConsultationRecord.objects.select_related("patient", "recorded_by").all()
     serializer_class = PreviousConsultationRecordSerializer
     filterset_fields = ["patient"]
@@ -1373,12 +2071,15 @@ class CanEditLabCatalog(BasePermission):
 
 
 class DuplicateLabTestError(APIException):
+    """409 returned when quick-adding a lab test whose name already exists."""
     status_code = status.HTTP_409_CONFLICT
     default_detail = "A lab test with this name already exists."
     default_code = "duplicate_lab_test"
 
 
 class LabTestCatalogViewSet(BaseModelViewSet):
+    """Lab test catalogue: read for all staff, add/edit for clinical roles, delete for Super Admin."""
+
     queryset = LabTestCatalog.objects.all()
     serializer_class = LabTestCatalogSerializer
     permission_classes = [ReadOnlyOrSuperAdmin]   # default: read for all staff, destroy for Super Admin
@@ -1389,6 +2090,7 @@ class LabTestCatalogViewSet(BaseModelViewSet):
     AUTOCOMPLETE_SEARCH_LIMIT = 50
 
     def get_permissions(self):
+        """Per-action permissions: autocomplete = any login; create/update/quick-add = catalogue editors."""
         if self.action == "autocomplete":
             return [IsAuthenticated()]
         if self.action in ("create", "update", "partial_update", "quick_add"):
@@ -1396,6 +2098,7 @@ class LabTestCatalogViewSet(BaseModelViewSet):
         return super().get_permissions()
 
     def get_queryset(self):
+        """Active tests only, except editors who must still reach hidden tests when updating."""
         qs = super().get_queryset()
         role = getattr(self.request.user, "role", None)
         # Editors must be able to reach HIDDEN (inactive) tests when editing,
@@ -1431,6 +2134,7 @@ class LabTestCatalogViewSet(BaseModelViewSet):
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
 
+        # Reject duplicates by name (and say whether the existing one is hidden).
         existing = LabTestCatalog.objects.filter(name__iexact=d["name"]).first()
         if existing:
             if existing.is_active:
@@ -1443,6 +2147,7 @@ class LabTestCatalogViewSet(BaseModelViewSet):
             if LabTestCatalog.all_objects.filter(code__iexact=code).exists():
                 raise ValidationError({"code": "This code is already used. Leave it blank to auto-generate."})
         else:
+            # No code supplied: generate a unique "LT-XXXXXX" code (up to 5 attempts).
             for _ in range(5):
                 candidate = f"LT-{uuid.uuid4().hex[:6].upper()}"
                 if not LabTestCatalog.all_objects.filter(code=candidate).exists():
@@ -1456,12 +2161,18 @@ class LabTestCatalogViewSet(BaseModelViewSet):
 
 
 class LabOrderViewSet(BaseModelViewSet):
-    queryset = LabOrder.objects.select_related("test", "consultation__visit__patient").all()
+    """
+    Lab orders. Creating an order also raises its invoice; orders can be removed
+    while unresulted and unpaid; the billed amount can be edited by a doctor/admin.
+    """
+ 
+    queryset = LabOrder.objects.select_related("test", "invoice", "consultation__visit__patient").all()
     serializer_class = LabOrderSerializer
     filterset_class = LabOrderFilter
     search_fields = ["consultation__visit__patient__full_name", "test__name"]
-
+ 
     def perform_create(self, serializer):
+        """Save the order and raise a LAB invoice for the test price."""
         order = serializer.save(ordered_by=self.request.user)
         invoice = Invoice.objects.create(
             patient=order.consultation.visit.patient,
@@ -1472,29 +2183,56 @@ class LabOrderViewSet(BaseModelViewSet):
         )
         order.invoice = invoice
         order.save(update_fields=["invoice"])
-
+ 
+    def perform_destroy(self, instance):
+        """
+        Remove a lab order the doctor added by mistake. Allowed only for
+        doctors/admins, only while there is no result yet, and only if
+        nothing has been paid on its invoice (otherwise: refund first).
+        The invoice is cancelled so it disappears from the patient's bill.
+        """
+        if self.request.user.role not in CONSULTATION_EDIT_ROLES:
+            raise PermissionDenied("Only a doctor or administrator can remove a lab order.")
+        if getattr(instance, "result", None) is not None:
+            raise ValidationError({"detail": "This test already has a result, so the order can't be removed."})
+        with transaction.atomic():
+            cancel_invoice_for_removal(instance.invoice)
+            instance.soft_delete()
+ 
     @action(detail=False, methods=["get"], url_path="pending")
     def pending(self, request):
         """Lab dashboard: orders awaiting collection/processing."""
         orders = self.get_queryset().exclude(status__in=[LabOrderStatus.COMPLETED, LabOrderStatus.CANCELLED])
-        return Response(LabOrderSerializer(orders, many=True).data)
-
+        return Response(LabOrderSerializer(orders, many=True, context={"request": request}).data)
+ 
     @action(detail=True, methods=["post"], url_path="collect")
     def collect(self, request, pk=None):
+        """Mark the sample as collected."""
         # Payment is no longer required before collection — the order's
         # `is_paid` flag stays False (and is shown to staff) until settled.
         order = self.get_object()
         order.status = LabOrderStatus.COLLECTED
         order.save(update_fields=["status"])
-        return Response(LabOrderSerializer(order).data)
+        return Response(LabOrderSerializer(order, context={"request": request}).data)
+ 
+    @action(detail=True, methods=["post"], url_path="adjust-amount")
+    def adjust_amount(self, request, pk=None):
+        """POST /lab-orders/{id}/adjust-amount/  { amount, reason? } — edit what the patient is billed for this test."""
+        order = self.get_object()
+        adjust_order_invoice_amount(request, order)
+        order.refresh_from_db()
+        return Response(LabOrderSerializer(order, context={"request": request}).data)
 
 
 class LabResultViewSet(BaseModelViewSet):
+    """Lab results. Saving a result completes the order and notifies the ordering doctor."""
+
     queryset = LabResult.objects.select_related("lab_order").all()
     serializer_class = LabResultSerializer
     filterset_fields = ["lab_order"]
 
     def perform_create(self, serializer):
+        """Save the result, mark the order COMPLETED and notify the doctor who ordered it."""
         order = serializer.validated_data["lab_order"]
 
         # No payment gate: results can be entered before the patient pays.
@@ -1530,6 +2268,7 @@ from rest_framework.exceptions import APIException
 
 
 class PermissionDeniedPaymentRequired(APIException):
+    """402 'Payment Required'. Currently unused: lab results are no longer payment-gated."""
     status_code = status.HTTP_402_PAYMENT_REQUIRED
     default_detail = "Payment Required. Cannot proceed until the lab order is paid."
     default_code = "payment_required"
@@ -1539,6 +2278,8 @@ class PermissionDeniedPaymentRequired(APIException):
 # Radiology
 # ---------------------------------------------------------------------------
 class RadiologyTestCatalogViewSet(BaseModelViewSet):
+    """Radiology test catalogue (active tests only)."""
+
     queryset = RadiologyTestCatalog.objects.filter(is_active=True)
     serializer_class = RadiologyTestCatalogSerializer
     permission_classes = []
@@ -1547,12 +2288,18 @@ class RadiologyTestCatalogViewSet(BaseModelViewSet):
 
 
 class RadiologyOrderViewSet(BaseModelViewSet):
-    queryset = RadiologyOrder.objects.select_related("test", "consultation__visit__patient").all()
+    """
+    Radiology orders. Creating an order also raises its invoice; orders can be removed
+    while unreported and unpaid; the billed amount can be edited by a doctor/admin.
+    """
+ 
+    queryset = RadiologyOrder.objects.select_related("test", "invoice", "consultation__visit__patient").all()
     serializer_class = RadiologyOrderSerializer
     filterset_class = RadiologyOrderFilter
     search_fields = ["consultation__visit__patient__full_name", "test__name"]
-
+ 
     def perform_create(self, serializer):
+        """Save the order and raise a RADIOLOGY invoice for the test price."""
         order = serializer.save(ordered_by=self.request.user)
         invoice = Invoice.objects.create(
             patient=order.consultation.visit.patient,
@@ -1563,19 +2310,47 @@ class RadiologyOrderViewSet(BaseModelViewSet):
         )
         order.invoice = invoice
         order.save(update_fields=["invoice"])
-
+ 
+    def perform_destroy(self, instance):
+        """
+        Remove a radiology order the doctor added by mistake. Allowed only
+        for doctors/admins, only while there is no report yet, and only if
+        nothing has been paid on its invoice (otherwise: refund first).
+        The invoice is cancelled so it disappears from the patient's bill.
+        """
+        if self.request.user.role not in CONSULTATION_EDIT_ROLES:
+            raise PermissionDenied("Only a doctor or administrator can remove a radiology order.")
+        if getattr(instance, "result", None) is not None:
+            raise ValidationError({"detail": "This test already has a report, so the order can't be removed."})
+        with transaction.atomic():
+            cancel_invoice_for_removal(instance.invoice)
+            instance.soft_delete()
+ 
     @action(detail=False, methods=["get"], url_path="pending")
     def pending(self, request):
+        """Radiology dashboard: orders not yet reported."""
         orders = self.get_queryset().exclude(status__in=[RadiologyOrderStatus.REPORTED, RadiologyOrderStatus.CANCELLED])
-        return Response(RadiologyOrderSerializer(orders, many=True).data)
+        return Response(RadiologyOrderSerializer(orders, many=True, context={"request": request}).data)
+ 
+    @action(detail=True, methods=["post"], url_path="adjust-amount")
+    def adjust_amount(self, request, pk=None):
+        """POST /radiology-orders/{id}/adjust-amount/  { amount, reason? } — edit what the patient is billed for this test."""
+        order = self.get_object()
+        adjust_order_invoice_amount(request, order)
+        order.refresh_from_db()
+        return Response(RadiologyOrderSerializer(order, context={"request": request}).data)
 
+    
 
 class RadiologyResultViewSet(BaseModelViewSet):
+    """Radiology results. Saving a report marks the order REPORTED."""
+
     queryset = RadiologyResult.objects.select_related("radiology_order").all()
     serializer_class = RadiologyResultSerializer
     filterset_fields = ["radiology_order"]
 
     def perform_create(self, serializer):
+        """Save the report and mark the order as REPORTED."""
         order = serializer.validated_data["radiology_order"]
         # No payment gate: reports can be filed before the patient pays.
         result = serializer.save(radiologist=self.request.user, completed_at=timezone.now())
@@ -1587,10 +2362,11 @@ class RadiologyResultViewSet(BaseModelViewSet):
 # Pharmacy / Inventory
 # ---------------------------------------------------------------------------
 class SupplierViewSet(BaseModelViewSet):
+    """CRUD for medicine suppliers."""
+
     queryset = Supplier.objects.all()
     serializer_class = SupplierSerializer
     search_fields = ["name", "phone", "email"]
-
 
 
 class CanEditMedicine(BasePermission):
@@ -1603,12 +2379,19 @@ class CanEditMedicine(BasePermission):
 
 
 class DuplicateMedicineError(APIException):
+    """409 returned when quick-adding a medicine whose name already exists."""
     status_code = status.HTTP_409_CONFLICT
     default_detail = "A medicine with this name already exists."
     default_code = "duplicate_medicine"
 
 
 class MedicineViewSet(BaseModelViewSet):
+    """
+    Medicine catalogue plus per-branch stock tools: autocomplete, low-stock
+    list, quick-add (medicine + first batch), branch stock lookup and
+    set-stock (stock-take correction).
+    """
+
     pagination_class = AllOrPaginated
     queryset = Medicine.objects.all()
     serializer_class = MedicineSerializer
@@ -1621,11 +2404,13 @@ class MedicineViewSet(BaseModelViewSet):
     AUTOCOMPLETE_SEARCH_LIMIT = 20
 
     def get_permissions(self):
+        """Editing / stock actions need a role from MEDICINE_EDIT_ROLES."""
         if self.action in ("update", "partial_update", "quick_add", "branch_stock", "set_stock"):
             return [IsAuthenticated(), CanEditMedicine()]
         return super().get_permissions()
 
     def get_queryset(self):
+        """Optionally hide non-visible medicines on list (?visible_only=true)."""
         qs = super().get_queryset()
         if self.action == "list" and self.request.query_params.get("visible_only", "").lower() in ("1", "true", "yes"):
             qs = qs.filter(is_visible=True)
@@ -1657,6 +2442,7 @@ class MedicineViewSet(BaseModelViewSet):
 
     @staticmethod
     def _who(user):
+        """Short 'Full Name (ROLE)' label used in stock-transaction reasons."""
         return f"{user.get_full_name() or user.username} ({user.role})"
 
     # -- autocomplete / low stock --------------------------------------------
@@ -1675,6 +2461,7 @@ class MedicineViewSet(BaseModelViewSet):
         if query:
             results = results.filter(Q(name__icontains=query) | Q(generic_name__icontains=query))
 
+        # Hidden medicines are only shown to roles that may edit medicines.
         wants_hidden = request.query_params.get("include_hidden", "").lower() in ("1", "true", "yes")
         if not (wants_hidden and request.user.role in MEDICINE_EDIT_ROLES):
             results = results.filter(is_visible=True)
@@ -1687,18 +2474,21 @@ class MedicineViewSet(BaseModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="low-stock")
     def low_stock(self, request):
+        """Medicines at or below their reorder level."""
         low = [m for m in Medicine.objects.all() if m.is_low_stock]
         return Response(MedicineSerializer(low, many=True).data)
 
     # -- add a missing medicine + its first batch ----------------------------
     @action(detail=False, methods=["post"], url_path="quick-add")
     def quick_add(self, request):
+        """Create a missing medicine together with its first stock batch (and a STOCK_IN transaction)."""
         import uuid
         serializer = QuickAddMedicineSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
         branch_id = self._stock_branch_id(request)
 
+        # Reject duplicates by name (and say whether the existing one is hidden).
         existing = Medicine.objects.filter(name__iexact=d["name"]).first()
         if existing:
             if existing.is_visible:
@@ -1709,6 +2499,7 @@ class MedicineViewSet(BaseModelViewSet):
                 f'"{existing.name}" already exists but is hidden. Search for it, click Edit and make it visible.'
             )
 
+        # Defaults: auto batch number, and expiry one year out if none given.
         today = timezone.localdate()
         qty = d["quantity"]
         batch_number = (d.get("batch_number") or "").strip() or f"QA-{today:%Y%m%d}-{uuid.uuid4().hex[:5].upper()}"
@@ -1742,6 +2533,7 @@ class MedicineViewSet(BaseModelViewSet):
     # -- this branch's stock for one medicine ---------------------------------
     @action(detail=True, methods=["get"], url_path="branch-stock")
     def branch_stock(self, request, pk=None):
+        """Total quantity of this medicine at the selected branch."""
         medicine = self.get_object()
         branch_id = self._stock_branch_id(request)
         qty = sum(
@@ -1753,6 +2545,7 @@ class MedicineViewSet(BaseModelViewSet):
     # -- set this branch's stock to an exact number ---------------------------
     @action(detail=True, methods=["post"], url_path="set-stock")
     def set_stock(self, request, pk=None):
+        """Set this branch's stock of the medicine to an exact number (stock-take), recording ADJUSTMENT transactions."""
         import uuid
         medicine = self.get_object()
         serializer = SetMedicineStockSerializer(data=request.data)
@@ -1764,6 +2557,7 @@ class MedicineViewSet(BaseModelViewSet):
         today = timezone.localdate()
 
         with transaction.atomic():
+            # Lock this branch's batches (earliest expiry first) while we adjust them.
             batches = list(
                 MedicineBatch.objects.select_for_update()
                 .filter(medicine=medicine, branch_id=branch_id)
@@ -1772,6 +2566,7 @@ class MedicineViewSet(BaseModelViewSet):
             current = sum(b.quantity_remaining for b in batches)
             delta = target - current
 
+            # Nothing to change.
             if delta == 0:
                 return Response({"changed": False, "quantity": current,
                                  "medicine": MedicineSerializer(medicine).data})
@@ -1811,9 +2606,9 @@ class MedicineViewSet(BaseModelViewSet):
                          "medicine": MedicineSerializer(medicine).data})
 
 
-
-
 class MedicineBatchViewSet(BaseModelViewSet):
+    """Stock batches (branch-owned): receiving stock, manual quantity edits, and an expiring-soon list."""
+
     queryset = MedicineBatch.objects.select_related("medicine", "supplier", "branch").all()
     serializer_class = MedicineBatchSerializer
     filterset_class = MedicineBatchFilter
@@ -1831,6 +2626,7 @@ class MedicineBatchViewSet(BaseModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        """Receive a new batch: remaining = received, branch set server-side, and a STOCK_IN transaction logged."""
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
         branch_id = (
@@ -1848,6 +2644,7 @@ class MedicineBatchViewSet(BaseModelViewSet):
         )
 
     def perform_update(self, serializer):
+        """Save a batch edit; if the remaining quantity changed, log the difference as an ADJUSTMENT."""
         old_quantity = serializer.instance.quantity_remaining
         batch = serializer.save()
         delta = batch.quantity_remaining - old_quantity
@@ -1862,6 +2659,7 @@ class MedicineBatchViewSet(BaseModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="expiring-soon")
     def expiring_soon(self, request):
+        """Batches with stock left that expire within the next 30 days."""
         cutoff = date.today() + timedelta(days=30)
         qs = self.get_queryset().filter(
             expiry_date__lte=cutoff,
@@ -1869,15 +2667,18 @@ class MedicineBatchViewSet(BaseModelViewSet):
             quantity_remaining__gt=0,
         ).order_by("expiry_date")
         return Response(self.get_serializer(qs, many=True).data)
-    
-    
+
+
 class StockTransactionViewSet(BaseModelViewSet):
+    """Stock movement ledger (branch-scoped through the batch). No edits or deletes."""
+
     queryset = StockTransaction.objects.select_related("medicine", "batch", "batch__branch").all()
     serializer_class = StockTransactionSerializer
     filterset_fields = ["medicine", "transaction_type"]
     http_method_names = ["get", "post", "head", "options"]
 
     def get_queryset(self):
+        """Branch-scoped through the batch's branch."""
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
@@ -1886,6 +2687,7 @@ class StockTransactionViewSet(BaseModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        """Record who performed the transaction."""
         serializer.save(performed_by=self.request.user)
 
 
@@ -1897,13 +2699,22 @@ from rest_framework import status
 
 
 class PharmacyDispenseViewSet(BaseModelViewSet):
+    """
+    Two-stage pharmacy dispensing:
+      Stage 1 (create)   - prepare a prescription and raise its PHARMACY invoice.
+                           If the doctor set a custom line_amount on the prescription,
+                           the invoice uses it (scaled if only part is dispensed).
+      Stage 2 (complete) - hand over the medicine: pick a batch (FEFO, this
+                           branch only) and deduct stock. Payment is NOT required first.
+    """
+ 
     queryset = PharmacyDispense.objects.select_related(
         "prescription__medicine", "prescription__consultation__visit__branch", "invoice", "batch"
     ).all()
     serializer_class = PharmacyDispenseSerializer
     filterset_fields = ["status", "payment_method"]
     http_method_names = ["get", "post", "head", "options"]
-
+ 
     def get_queryset(self):
         qs = super().get_queryset()
         # Dispenses are branch-owned via the prescribing consultation's
@@ -1914,26 +2725,36 @@ class PharmacyDispenseViewSet(BaseModelViewSet):
         if accessible is not None:
             qs = qs.filter(prescription__consultation__visit__branch_id__in=accessible)
         return qs
-
+ 
     def create(self, request, *args, **kwargs):
+        """Stage 1: prepare the dispense and raise an invoice (custom line amount > insurance price > list price)."""
         serializer = PrepareDispenseSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-
-        prescription = Prescription.objects.select_related("medicine", "consultation__visit__patient", "consultation__visit__branch").filter(
-            pk=data["prescription"]
-        ).first()
+ 
+        prescription = Prescription.objects.select_related(
+            "medicine", "consultation__visit__patient", "consultation__visit__branch"
+        ).filter(pk=data["prescription"]).first()
         if not prescription:
             raise ValidationError({"prescription": "Prescription not found."})
-
+ 
         if prescription.is_unavailable:
             raise ValidationError({"prescription": "This medicine is marked as not in stock, so it cannot be billed. Restore it first."})
-
+ 
         medicine = prescription.medicine
         quantity = data["quantity_dispensed"]
         payment_method = data["payment_method"]
-        unit_price = medicine.price_for_method(payment_method)
-
+ 
+        # Price for this dispense.
+        #   * A custom line amount set by the doctor wins over every list price.
+        #     If only part of the prescribed quantity is dispensed, it is scaled
+        #     (6 tabs for KES 100, 3 dispensed -> KES 50).
+        #   * Otherwise: insurance price (for INSURANCE) or the normal unit price.
+        if prescription.line_amount is not None and prescription.quantity:
+            line_total = (prescription.line_amount * quantity / prescription.quantity).quantize(Decimal("0.01"))
+        else:
+            line_total = medicine.price_for_method(payment_method) * quantity
+ 
         with transaction.atomic():
             patient = prescription.consultation.visit.patient
             visit = prescription.consultation.visit
@@ -1941,18 +2762,19 @@ class PharmacyDispenseViewSet(BaseModelViewSet):
                 patient=patient, visit=visit,
                 source_type=InvoiceSourceType.PHARMACY,
                 description=f"{medicine.name} x{quantity} ({payment_method})",
-                amount=unit_price * quantity,
+                amount=line_total,
             )
             dispense = PharmacyDispense.objects.create(
                 prescription=prescription, quantity_dispensed=quantity,
                 payment_method=payment_method, status="PENDING_PAYMENT",
                 invoice=invoice, dispensed_by=request.user,
             )
-
+ 
         return Response(PharmacyDispenseSerializer(dispense).data, status=status.HTTP_201_CREATED)
-
+ 
     @action(detail=True, methods=["post"], url_path="complete")
     def complete(self, request, pk=None):
+        """Stage 2: pick a batch (FEFO at this branch), deduct stock, log the transaction and mark the prescription dispensed."""
         dispense = self.get_object()
         if dispense.status != "PENDING_PAYMENT":
             raise ValidationError({"detail": "This dispense is not awaiting completion."})
@@ -1960,11 +2782,11 @@ class PharmacyDispenseViewSet(BaseModelViewSet):
         # settled. The invoice stays UNPAID/PARTIAL and remains collectable
         # later; `invoice_status` / `invoice_balance` on the serializer let
         # staff see it hasn't been paid.
-
+ 
         medicine = dispense.prescription.medicine
         quantity = dispense.quantity_dispensed
         dispense_branch_id = dispense.prescription.consultation.visit.branch_id
-
+ 
         # FEFO batch selection scoped to the branch this dispense belongs
         # to — a prescription filled at Branch A can only draw from Branch
         # A's own stock, never from another branch's batches.
@@ -1974,37 +2796,39 @@ class PharmacyDispenseViewSet(BaseModelViewSet):
         )
         if not batch:
             raise OutOfStockError(f"{medicine.name} is out of stock at this branch.")
-
+ 
         with transaction.atomic():
             batch.quantity_remaining -= quantity
             batch.save(update_fields=["quantity_remaining"])
-
+ 
             StockTransaction.objects.create(
                 medicine=medicine, batch=batch, transaction_type=StockTransactionType.STOCK_OUT,
                 quantity=quantity, reason=f"Pharmacy dispense - {dispense.prescription.id}",
                 performed_by=request.user,
             )
-
+ 
             dispense.batch = batch
             dispense.status = "COMPLETED"
             dispense.completed_by = request.user
             dispense.completed_at = timezone.now()
             dispense.save(update_fields=["batch", "status", "completed_by", "completed_at"])
-
+ 
             dispense.prescription.is_dispensed = True
             dispense.prescription.save(update_fields=["is_dispensed"])
-
+ 
         return Response(PharmacyDispenseSerializer(dispense).data)
-
+ 
     @action(detail=False, methods=["get"], url_path="pending-completion")
     def pending_completion(self, request):
+        """Dispenses that are prepared but not yet handed over."""
         # Every prepared dispense is ready to hand over, paid or not; the
         # serializer exposes invoice_status so the UI can flag unpaid ones.
         qs = self.get_queryset().filter(status="PENDING_PAYMENT")
         return Response(PharmacyDispenseSerializer(qs, many=True).data)
-    
+
 
 class OutOfStockError(APIException):
+    """409 raised when no batch at the branch has enough stock for a dispense / sale."""
     status_code = status.HTTP_409_CONFLICT
     default_detail = "Out of Stock. Cannot dispense this medicine."
     default_code = "out_of_stock"
@@ -2013,7 +2837,44 @@ class OutOfStockError(APIException):
 # ---------------------------------------------------------------------------
 # Walk-in / OTC Pharmacy Sales (POS)
 # ---------------------------------------------------------------------------
+
+# Roles that may correct ANY sale at their branch, at any time.
+# A CASHIER may only correct a sale they processed themselves, on the same day.
+OTC_AMEND_ANY_ROLES = (Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+
+
+def otc_sale_snapshot(sale):
+    """Plain-JSON picture of a sale, stored before/after every correction."""
+    items = OTCSaleItem.objects.filter(sale=sale).select_related("medicine")
+    return {
+        "customer_name": sale.customer_name,
+        "customer_phone": sale.customer_phone,
+        "discount": str(sale.discount),
+        "subtotal": str(sale.subtotal),
+        "total_amount": str(sale.total_amount),
+        "amount_paid": str(sale.amount_paid),
+        "payment_method": sale.payment_method,
+        "reference_number": sale.reference_number,
+        "items": [
+            {
+                "medicine": str(i.medicine_id),
+                "medicine_name": i.medicine.name,
+                "quantity": i.quantity,
+                "unit_price": str(i.unit_price),
+                "subtotal": str(i.subtotal),
+            }
+            for i in items
+        ],
+    }
+
+
 class OTCSaleViewSet(BaseModelViewSet):
+    """
+    Walk-in over-the-counter sales (POS), branch-scoped. Requires an open till.
+    Creating a sale deducts stock (FEFO) and tries eTIMS fiscalization;
+    sales can later be corrected through the amend action.
+    """
+
     permission_classes = [IsCashierOrAccountant, RequiresOpenTill]
     queryset = OTCSale.objects.prefetch_related("items__medicine").select_related("served_by", "branch").all()
     serializer_class = OTCSaleSerializer
@@ -2021,6 +2882,7 @@ class OTCSaleViewSet(BaseModelViewSet):
     http_method_names = ["get", "post", "head", "options"]
 
     def get_queryset(self):
+        """Branch-scoped sales list."""
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
@@ -2029,15 +2891,31 @@ class OTCSaleViewSet(BaseModelViewSet):
         return qs
 
     def get_serializer_class(self):
+        """Use the cart-payload serializer when creating a sale."""
         if self.action == "create":
             return OTCSaleCreateSerializer
         return OTCSaleSerializer
 
+    # -- shared: price one cart line --------------------------------------------
+    @staticmethod
+    def _price_line(medicine, quantity, line_amount):
+        """
+        The cashier may override the LINE TOTAL (e.g. 6 x A.P.C for KES 100
+        instead of the list price KES 60). With no override we use the normal
+        list price (unit_price x quantity).
+        """
+        if line_amount is None:
+            unit_price = medicine.unit_price
+            return unit_price, unit_price * quantity
+        return (line_amount / quantity).quantize(Decimal("0.01")), line_amount
+
     def create(self, request, *args, **kwargs):
+        """Process a full POS cart in one transaction: create the sale, take stock out (FEFO), compute totals, add a QR code."""
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
+        # Branch is set server-side (GROUP_ADMIN may specify one).
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(request.user)
         sale_branch_id = (
@@ -2057,7 +2935,7 @@ class OTCSaleViewSet(BaseModelViewSet):
                 branch_id=sale_branch_id,
             )
 
-            subtotal = 0
+            subtotal = Decimal("0")
             for item in data["items"]:
                 medicine = item["medicine"]
                 quantity = item["quantity"]
@@ -2071,9 +2949,11 @@ class OTCSaleViewSet(BaseModelViewSet):
                 if not batch:
                     raise OutOfStockError(f"{medicine.name} is out of stock at this branch.")
 
+                unit_price, line_total = self._price_line(medicine, quantity, item.get("line_amount"))
+
                 sale_item = OTCSaleItem.objects.create(
                     sale=sale, medicine=medicine, batch=batch,
-                    quantity=quantity, unit_price=medicine.unit_price,
+                    quantity=quantity, unit_price=unit_price, subtotal=line_total,
                 )
                 subtotal += sale_item.subtotal
 
@@ -2094,6 +2974,7 @@ class OTCSaleViewSet(BaseModelViewSet):
             sale.qr_code = generate_qr_code(qr_payload, f"otc_receipt_{sale.sale_number}")
             sale.save(update_fields=["qr_code"])
 
+        # Try to fiscalize with KRA eTIMS; a failure here must never block the sale.
         from etims.services import fiscalize_otc_sale
         try:
             fiscalize_otc_sale(sale, user=request.user)
@@ -2105,8 +2986,148 @@ class OTCSaleViewSet(BaseModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
+    # -- correct a sale that was already processed -------------------------------
+    def _require_can_amend(self, request, sale):
+        """Accountants/admins may correct any sale; cashiers only their own sales on the same day."""
+        user = request.user
+        if user.role in OTC_AMEND_ANY_ROLES:
+            return
+        if user.role == Role.CASHIER:
+            if sale.served_by_id != user.id:
+                raise PermissionDenied("You can only correct sales that you processed yourself.")
+            if timezone.localdate(sale.sold_at) != timezone.localdate():
+                raise PermissionDenied(
+                    "A cashier can only correct a sale on the day it was made. Ask the accountant or an administrator."
+                )
+            return
+        raise PermissionDenied("You are not permitted to correct sales.")
+
+    @action(detail=True, methods=["post"], url_path="amend")
+    def amend(self, request, pk=None):
+        """
+        POST /otc-sales/{id}/amend/
+        Same body as creating a sale, plus a mandatory `reason`.
+
+        The old lines are put back into stock, the corrected lines are taken out
+        of stock again (FEFO), the totals are recalculated, and a before/after
+        record is kept in OTCSaleAmendment so every correction can be audited.
+
+        NOTE: this does not touch KRA eTIMS. If the original sale was already
+        fiscalized, a credit note / re-submission has to be handled separately.
+        """
+        from api.models import OTCSaleAmendment
+        from api.serializers import OTCSaleAmendSerializer
+
+        sale = self.get_object()
+        self._require_can_amend(request, sale)
+
+        serializer = OTCSaleAmendSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        with transaction.atomic():
+            # Lock the sale and snapshot it before changing anything.
+            sale = OTCSale.objects.select_for_update().get(pk=sale.pk)
+            before = otc_sale_snapshot(sale)
+
+            # 1) Put the old lines back into the batches they came from.
+            for old in list(OTCSaleItem.objects.filter(sale=sale).select_related("medicine")):
+                if old.batch_id:
+                    batch = MedicineBatch.all_objects.select_for_update().get(pk=old.batch_id)
+                    batch.quantity_remaining += old.quantity
+                    batch.save(update_fields=["quantity_remaining"])
+                    StockTransaction.objects.create(
+                        medicine=old.medicine, batch=batch,
+                        transaction_type=StockTransactionType.ADJUSTMENT,
+                        quantity=old.quantity,
+                        reason=f"OTC sale {sale.sale_number} corrected - stock returned",
+                        performed_by=request.user,
+                    )
+                old.soft_delete()
+
+            # 2) Take the corrected lines out of stock (FEFO at the sale's branch).
+            subtotal = Decimal("0")
+            for item in data["items"]:
+                medicine = item["medicine"]
+                quantity = item["quantity"]
+
+                batch = (
+                    MedicineBatch.objects.filter(medicine=medicine, branch_id=sale.branch_id, quantity_remaining__gte=quantity)
+                    .order_by("expiry_date").first()
+                )
+                if not batch:
+                    raise OutOfStockError(f"{medicine.name} is out of stock at this branch.")
+
+                unit_price, line_total = self._price_line(medicine, quantity, item.get("line_amount"))
+
+                new_item = OTCSaleItem.objects.create(
+                    sale=sale, medicine=medicine, batch=batch,
+                    quantity=quantity, unit_price=unit_price, subtotal=line_total,
+                )
+                subtotal += new_item.subtotal
+
+                batch.quantity_remaining -= quantity
+                batch.save(update_fields=["quantity_remaining"])
+                StockTransaction.objects.create(
+                    medicine=medicine, batch=batch, transaction_type=StockTransactionType.STOCK_OUT,
+                    quantity=quantity, reason=f"OTC sale {sale.sale_number} (corrected)",
+                    performed_by=request.user,
+                )
+
+            discount = data.get("discount", 0)
+            if discount > subtotal:
+                raise ValidationError({"discount": f"Discount (KES {discount}) is more than the sale subtotal (KES {subtotal})."})
+
+            # 3) New header + totals.
+            sale.customer_name = data.get("customer_name", "")
+            sale.customer_phone = data.get("customer_phone", "")
+            sale.discount = discount
+            sale.payment_method = data["payment_method"]
+            sale.reference_number = data.get("reference_number", "")
+            sale.amount_paid = data["amount_paid"]
+            sale.subtotal = subtotal
+            sale.total_amount = subtotal - discount
+            sale.amended_at = timezone.now()
+            sale.save(update_fields=[
+                "customer_name", "customer_phone", "discount", "payment_method",
+                "reference_number", "amount_paid", "subtotal", "total_amount", "amended_at",
+            ])
+
+            # 4) New QR (same format, so scanning still works) + the audit record.
+            qr_payload = f"OTC:{sale.sale_number}|AMOUNT:{sale.total_amount}"
+            sale.qr_code = generate_qr_code(qr_payload, f"otc_receipt_{sale.sale_number}")
+            sale.save(update_fields=["qr_code"])
+
+            OTCSaleAmendment.objects.create(
+                sale=sale, amended_by=request.user, reason=data["reason"],
+                before=before, after=otc_sale_snapshot(sale),
+            )
+
+        fresh = (
+            OTCSale.objects.prefetch_related("items__medicine")
+            .select_related("served_by", "branch").get(pk=sale.pk)
+        )
+        return Response(OTCSaleSerializer(fresh, context={"request": request}).data)
+
+    @action(detail=True, methods=["get"], url_path="amendments")
+    def amendments(self, request, pk=None):
+        """Correction history for one sale (who, when, why, before/after)."""
+        sale = self.get_object()
+        return Response([
+            {
+                "id": str(a.id),
+                "amended_by": a.amended_by.get_full_name() if a.amended_by else None,
+                "amended_at": a.created_at,
+                "reason": a.reason,
+                "before": a.before,
+                "after": a.after,
+            }
+            for a in sale.amendments.select_related("amended_by")
+        ])
+
     @action(detail=True, methods=["get"], url_path="receipt")
     def receipt(self, request, pk=None):
+        """Structured OTC receipt payload for the frontend to render/print."""
         sale = self.get_object()
         qr_code_url = request.build_absolute_uri(sale.qr_code.url) if sale.qr_code else None
 
@@ -2134,6 +3155,7 @@ class OTCSaleViewSet(BaseModelViewSet):
             "reference_number": sale.reference_number,
             "qr_code_url": qr_code_url,
             "sold_at": sale.sold_at,
+            "amended_at": sale.amended_at,
         })
 
 
@@ -2141,6 +3163,8 @@ class OTCSaleViewSet(BaseModelViewSet):
 # Audit Log (read-only, Super Admin or IsITSupportOrSuperAdmin)
 # ---------------------------------------------------------------------------
 class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
+    """Read-only audit trail, visible to IT Support and Super Admin."""
+
     queryset = AuditLog.objects.select_related("user").all()
     serializer_class = AuditLogSerializer
     permission_classes = [IsITSupportOrSuperAdmin]
@@ -2170,6 +3194,7 @@ class AllTransactionsView(APIView):
 
         rows = []
 
+        # Hospital billing payments.
         if source in (None, "", "HOSPITAL"):
             payments = Payment.objects.select_related("invoice__patient", "cashier").all()
             if date_from:
@@ -2188,6 +3213,7 @@ class AllTransactionsView(APIView):
                     "occurred_at": p.paid_at,
                 })
 
+        # Walk-in OTC pharmacy sales.
         if source in (None, "", "OTC"):
             sales = OTCSale.objects.select_related("served_by").all()
             if date_from:
@@ -2230,6 +3256,8 @@ from api.models import (
 
 
 class DashboardView(APIView):
+    """Main dashboard: summary cards plus chart data (revenue, visits, departments, diagnoses, beds, ...)."""
+
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -2332,6 +3360,7 @@ class DashboardView(APIView):
         )
 
         # ---------------- Revenue — last 12 months ----------------
+        # Build the first day of each of the last 12 months (oldest first).
         month_starts = []
         year, month = today.year, today.month
         for _ in range(12):
@@ -2430,18 +3459,21 @@ class DashboardView(APIView):
                     continue
 
         return total, occupied
-    
+
+
 # ---------------------------------------------------------------------
-# Module-level helpers — moved OUT of ReportsView.get() so they no
-# longer sit between `elif` branches (that was the syntax error: a
-# `def`/assignment statement in the middle of an if/elif chain breaks
-# the chain, so the next `elif` has no matching `if`).
+# Module-level helpers used by ReportsView (patient demographics and
+# disease reports). They live outside ReportsView.get() so they don't
+# interrupt its long if/elif chain of report types.
 # ---------------------------------------------------------------------
 
+# Display order for age-group buckets in charts.
 _AGE_GROUP_ORDER = [
     "Children (0-12)", "Teenagers (13-19)", "Youth (20-35)",
     "Adults (36-59)", "Seniors (60+)", "Unknown",
 ]
+
+# Friendly labels for Patient.gender values.
 _GENDER_LABELS = {"MALE": "Male", "FEMALE": "Female", "OTHER": "Other"}
 
 
@@ -2473,6 +3505,7 @@ def _last_12_months(end):
         months.append((yy, mm))
     return months
 
+
 class ReportsView(APIView):
     """
     GET /api/reports/?type=daily_revenue|doctor_revenue|department_revenue|patient_statistics
@@ -2480,6 +3513,13 @@ class ReportsView(APIView):
                         |inpatient_revenue|opd_daily|ipd_report|mch_report|revenue_report
                         |drug_consumption|disease_statistics
         &date_from=YYYY-MM-DD&date_to=YYYY-MM-DD
+
+    (Also supported: lab_tech_report, radiologist_report, pharmacist_report,
+    mortuary_report, ambulance_report, yearly_revenue_trend,
+    patient_demographics, disease_top_12m, disease_monthly_detail.)
+
+    Every report is branch-scoped via get_accessible_branch_ids; each branch of
+    the if/elif chain below builds one report and returns it.
     """
     permission_classes = [IsAuthenticated]
 
@@ -2488,6 +3528,7 @@ class ReportsView(APIView):
         accessible = get_accessible_branch_ids(request.user)
         branch_name = None if accessible is None else (request.user.branch.name if request.user.branch_id else None)
 
+        # Report type + date range (defaults to the last 30 days).
         report_type = request.query_params.get("type", "daily_revenue")
         date_from = request.query_params.get("date_from") or str(date.today() - timedelta(days=30))
         date_to = request.query_params.get("date_to") or str(date.today())
@@ -2506,6 +3547,7 @@ class ReportsView(APIView):
         # Legacy simple reports (unchanged)
         # -------------------------------------------------------------
         if report_type == "daily_revenue":
+            # Revenue per day, split into hospital payments and OTC sales.
             hospital_by_day = {
                 row["paid_at__date"]: row["total"] or 0
                 for row in payments.values("paid_at__date").annotate(total=Sum("amount"))
@@ -2530,6 +3572,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, "data": data})
 
         elif report_type == "doctor_revenue":
+            # Consultation revenue collected per doctor.
             data = list(
                 invoices.filter(source_type=InvoiceSourceType.CONSULTATION, visit__doctor__isnull=False)
                 .values("visit__doctor__first_name", "visit__doctor__last_name")
@@ -2538,6 +3581,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, "data": data})
 
         elif report_type == "department_revenue":
+            # Consultation revenue collected per department.
             data = list(
                 invoices.filter(source_type=InvoiceSourceType.CONSULTATION)
                 .values("visit__department__name").annotate(total=Sum("amount_paid")).order_by("-total")
@@ -2566,6 +3610,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, "data": data})
 
         elif report_type == "medicine_sales":
+            # Quantity dispensed per medicine (prescription dispenses only).
             dispenses_qs = PharmacyDispense.objects.filter(dispensed_at__date__gte=date_from, dispensed_at__date__lte=date_to)
             if accessible is not None:
                 dispenses_qs = dispenses_qs.filter(prescription__consultation__visit__branch_id__in=accessible)
@@ -2576,6 +3621,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, "data": data})
 
         elif report_type == "otc_sales":
+            # Quantity and revenue per medicine for walk-in OTC sales.
             otc_items_qs = OTCSaleItem.objects.filter(sale__sold_at__date__gte=date_from, sale__sold_at__date__lte=date_to)
             if accessible is not None:
                 otc_items_qs = otc_items_qs.filter(sale__branch_id__in=accessible)
@@ -2605,6 +3651,7 @@ class ReportsView(APIView):
         # New analytical reports: cards + charts + summary table
         # -------------------------------------------------------------
         elif report_type == "opd_daily":
+            # Outpatient report: visits, unique patients, department / type breakdown, 7-day trend.
             target_date = date_to
             visits_qs = Visit.objects.filter(visit_date__date__gte=date_from, visit_date__date__lte=date_to)
             if accessible is not None:
@@ -2630,7 +3677,7 @@ class ReportsView(APIView):
                 ],
                 "charts": {
                     "by_department": {"title": "Visits by Department", "type": "bar",
-                                       "data": [{"name": r["department__name"] or "Unknown", "value": r["count"]} for r in dept_breakdown]},
+                                      "data": [{"name": r["department__name"] or "Unknown", "value": r["count"]} for r in dept_breakdown]},
                     "trend": {"title": "Visits — Last 7 Days", "type": "line", "data": trend},
                     "by_type": {"title": "Consultation Type", "type": "pie",
                                 "data": [{"name": r["consultation_type"], "value": r["count"]} for r in consultation_breakdown]},
@@ -2642,6 +3689,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "ipd_report":
+            # Inpatient report: admissions, discharges, average length of stay, ward occupancy.
             from inpatient.models import Admission, AdmissionStatus, Ward
 
             admissions_qs = Admission.objects.filter(admission_date__date__gte=date_from, admission_date__date__lte=date_to)
@@ -2690,6 +3738,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "mch_report":
+            # Maternal & child health report: pregnancies, deliveries, high-risk cases, immunizations.
             # MCH module not branch-scoped in this pass — mch/models.py
             # hasn't been reviewed for a branch field. Left as group-wide.
             from mch.models import AntenatalProfile, DeliveryRecord, ANCVisit, ChildImmunization, PregnancyStatus, ImmunizationStatus
@@ -2726,6 +3775,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "revenue_report":
+            # Overall revenue report: totals, outstanding balance, breakdown by method and source, daily trend.
             total_revenue = payments.aggregate(t=Sum("amount"))["t"] or 0
             outstanding_invoices_qs = Invoice.objects.filter(status__in=["UNPAID", "PARTIAL"])
             if accessible is not None:
@@ -2763,6 +3813,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "drug_consumption":
+            # Drug consumption report: units dispensed (prescriptions + OTC), top medicines, stock transactions.
             dispenses_qs = PharmacyDispense.objects.filter(dispensed_at__date__gte=date_from, dispensed_at__date__lte=date_to)
             otc_qs = OTCSaleItem.objects.filter(sale__sold_at__date__gte=date_from, sale__sold_at__date__lte=date_to)
             stock_txn_qs = StockTransaction.objects.filter(created_at__date__gte=date_from, created_at__date__lte=date_to)
@@ -2772,13 +3823,14 @@ class ReportsView(APIView):
                 stock_txn_qs = stock_txn_qs.filter(batch__branch_id__in=accessible)
 
             total_dispensed_qty = (dispenses_qs.aggregate(t=Sum("quantity_dispensed"))["t"] or 0) + \
-                                   (otc_qs.aggregate(t=Sum("quantity"))["t"] or 0)
+                                  (otc_qs.aggregate(t=Sum("quantity"))["t"] or 0)
             # Medicine catalog / low-stock stays a group-wide figure — see
             # the earlier note in this project about current_stock summing
             # across every branch's batches; not resolved in this pass.
             low_stock_count = len([m for m in Medicine.objects.all() if m.is_low_stock])
             stock_transactions_count = stock_txn_qs.count()
 
+            # Combine prescription dispenses and OTC sales into one quantity-per-medicine map.
             combined = {}
             for row in dispenses_qs.values("prescription__medicine__name").annotate(qty=Sum("quantity_dispensed")):
                 name = row["prescription__medicine__name"] or "Unknown"
@@ -2818,6 +3870,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "disease_statistics":
+            # Disease statistics: diagnoses in the date range, top diagnoses and categories.
             diagnoses_qs = ConsultationDiagnosis.objects.filter(
                 consultation__started_at__date__gte=date_from, consultation__started_at__date__lte=date_to
             )
@@ -2870,6 +3923,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "lab_tech_report":
+            # Laboratory report: order counts, average turnaround, top tests, status breakdown.
             orders = LabOrder.objects.filter(ordered_at__date__gte=date_from, ordered_at__date__lte=date_to)
             if accessible is not None:
                 orders = orders.filter(consultation__visit__branch_id__in=accessible)
@@ -2889,17 +3943,18 @@ class ReportsView(APIView):
                 ],
                 "charts": {
                     "top_tests": {"title": "Top Tests Ordered", "type": "bar",
-                                "data": [{"name": r["test__name"], "value": r["count"]} for r in orders.values("test__name").annotate(count=Count("id")).order_by("-count")[:10]]},
+                                  "data": [{"name": r["test__name"], "value": r["count"]} for r in orders.values("test__name").annotate(count=Count("id")).order_by("-count")[:10]]},
                     "trend": {"title": "Orders — Daily", "type": "line",
-                            "data": [{"name": str(d), "value": orders.filter(ordered_at__date=d).count()} for d in sorted(set(o.ordered_at.date() for o in orders))]},
+                              "data": [{"name": str(d), "value": orders.filter(ordered_at__date=d).count()} for d in sorted(set(o.ordered_at.date() for o in orders))]},
                     "by_status": {"title": "Status Breakdown", "type": "pie",
-                                "data": [{"name": r["status"], "value": r["count"]} for r in orders.values("status").annotate(count=Count("id"))]},
+                                  "data": [{"name": r["status"], "value": r["count"]} for r in orders.values("status").annotate(count=Count("id"))]},
                 },
                 "table": list(orders.select_related("test").values("test__name", "status", "ordered_at")[:200]),
             }
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "radiologist_report":
+            # Radiology report: order counts, reported / awaiting / pending, top tests, status breakdown.
             orders = RadiologyOrder.objects.filter(ordered_at__date__gte=date_from, ordered_at__date__lte=date_to)
             if accessible is not None:
                 orders = orders.filter(consultation__visit__branch_id__in=accessible)
@@ -2912,17 +3967,18 @@ class ReportsView(APIView):
                 ],
                 "charts": {
                     "top_tests": {"title": "Top Tests Ordered", "type": "bar",
-                                "data": [{"name": r["test__name"], "value": r["count"]} for r in orders.values("test__name").annotate(count=Count("id")).order_by("-count")[:10]]},
+                                  "data": [{"name": r["test__name"], "value": r["count"]} for r in orders.values("test__name").annotate(count=Count("id")).order_by("-count")[:10]]},
                     "trend": {"title": "Orders — Daily", "type": "line",
-                            "data": [{"name": str(d), "value": orders.filter(ordered_at__date=d).count()} for d in sorted(set(o.ordered_at.date() for o in orders))]},
+                              "data": [{"name": str(d), "value": orders.filter(ordered_at__date=d).count()} for d in sorted(set(o.ordered_at.date() for o in orders))]},
                     "by_status": {"title": "Status Breakdown", "type": "pie",
-                                "data": [{"name": r["status"], "value": r["count"]} for r in orders.values("status").annotate(count=Count("id"))]},
+                                  "data": [{"name": r["status"], "value": r["count"]} for r in orders.values("status").annotate(count=Count("id"))]},
                 },
                 "table": list(orders.select_related("test").values("test__name", "status", "ordered_at")[:200]),
             }
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "pharmacist_report":
+            # Pharmacy report: dispenses, low stock, batches expiring within 30 days, OTC sales.
             dispenses = PharmacyDispense.objects.filter(dispensed_at__date__gte=date_from, dispensed_at__date__lte=date_to)
             expiring_batches_qs = MedicineBatch.objects.filter(expiry_date__lte=date.today() + timedelta(days=30), expiry_date__gte=date.today(), quantity_remaining__gt=0)
             otc_sales_qs = OTCSale.objects.filter(sold_at__date__gte=date_from, sold_at__date__lte=date_to)
@@ -2944,17 +4000,18 @@ class ReportsView(APIView):
                 ],
                 "charts": {
                     "top_meds": {"title": "Top Medicines Dispensed", "type": "bar",
-                                "data": [{"name": r["prescription__medicine__name"], "value": r["qty"]} for r in dispenses.values("prescription__medicine__name").annotate(qty=Sum("quantity_dispensed")).order_by("-qty")[:10]]},
+                                 "data": [{"name": r["prescription__medicine__name"], "value": r["qty"]} for r in dispenses.values("prescription__medicine__name").annotate(qty=Sum("quantity_dispensed")).order_by("-qty")[:10]]},
                     "trend": {"title": "Dispenses — Daily", "type": "line",
-                            "data": [{"name": str(d), "value": dispenses.filter(dispensed_at__date=d).count()} for d in sorted(set(x.dispensed_at.date() for x in dispenses))]},
+                              "data": [{"name": str(d), "value": dispenses.filter(dispensed_at__date=d).count()} for d in sorted(set(x.dispensed_at.date() for x in dispenses))]},
                     "stock_txn": {"title": "Stock Transactions", "type": "pie",
-                                "data": [{"name": r["transaction_type"], "value": r["count"]} for r in stock_txn_qs.values("transaction_type").annotate(count=Count("id"))]},
+                                  "data": [{"name": r["transaction_type"], "value": r["count"]} for r in stock_txn_qs.values("transaction_type").annotate(count=Count("id"))]},
                 },
                 "table": list(dispenses.select_related("prescription__medicine").values("prescription__medicine__name", "quantity_dispensed", "dispensed_at")[:200]),
             }
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "mortuary_report":
+            # Mortuary report: cases, current storage, releases, average days in storage.
             from mortuary.models import MortuaryAdmission, MortuaryStatus
             cases = MortuaryAdmission.objects.filter(admitted_at__date__gte=date_from, admitted_at__date__lte=date_to)
             in_storage_qs = MortuaryAdmission.objects.filter(status=MortuaryStatus.ADMITTED)
@@ -2970,17 +4027,18 @@ class ReportsView(APIView):
                 ],
                 "charts": {
                     "by_source": {"title": "Cases by Source", "type": "bar",
-                                "data": [{"name": r["source"], "value": r["count"]} for r in cases.values("source").annotate(count=Count("id"))]},
+                                  "data": [{"name": r["source"], "value": r["count"]} for r in cases.values("source").annotate(count=Count("id"))]},
                     "trend": {"title": "Admissions — Daily", "type": "line",
-                            "data": [{"name": str(d), "value": cases.filter(admitted_at__date=d).count()} for d in sorted(set(c.admitted_at.date() for c in cases))]},
+                              "data": [{"name": str(d), "value": cases.filter(admitted_at__date=d).count()} for d in sorted(set(c.admitted_at.date() for c in cases))]},
                     "by_status": {"title": "Status Breakdown", "type": "pie",
-                                "data": [{"name": r["status"], "value": r["count"]} for r in cases.values("status").annotate(count=Count("id"))]},
+                                  "data": [{"name": r["status"], "value": r["count"]} for r in cases.values("status").annotate(count=Count("id"))]},
                 },
                 "table": list(cases.values("case_number", "deceased_name_freetext", "source", "status", "admitted_at")[:200]),
             }
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "ambulance_report":
+            # Ambulance report: dispatches by type / status, active dispatches.
             # Ambulance module not branch-scoped in this pass —
             # ambulance/models.py hasn't been reviewed for a branch field.
             # Left as group-wide.
@@ -2995,17 +4053,18 @@ class ReportsView(APIView):
                 ],
                 "charts": {
                     "by_type": {"title": "Dispatches by Type", "type": "bar",
-                            "data": [{"name": r["dispatch_type"], "value": r["count"]} for r in dispatches.values("dispatch_type").annotate(count=Count("id"))]},
+                                "data": [{"name": r["dispatch_type"], "value": r["count"]} for r in dispatches.values("dispatch_type").annotate(count=Count("id"))]},
                     "trend": {"title": "Dispatches — Daily", "type": "line",
-                            "data": [{"name": str(d), "value": dispatches.filter(requested_at__date=d).count()} for d in sorted(set(x.requested_at.date() for x in dispatches))]},
+                              "data": [{"name": str(d), "value": dispatches.filter(requested_at__date=d).count()} for d in sorted(set(x.requested_at.date() for x in dispatches))]},
                     "by_status": {"title": "Status Breakdown", "type": "pie",
-                                "data": [{"name": r["status"], "value": r["count"]} for r in dispatches.values("status").annotate(count=Count("id"))]},
+                                  "data": [{"name": r["status"], "value": r["count"]} for r in dispatches.values("status").annotate(count=Count("id"))]},
                 },
                 "table": list(dispatches.select_related("ambulance").values("dispatch_number", "ambulance__registration_number", "dispatch_type", "status", "requested_at")[:200]),
             }
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "yearly_revenue_trend":
+            # Month-by-month revenue (hospital + OTC) for one year (?year=).
             year = int(request.query_params.get("year") or date.today().year)
 
             month_labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -3059,6 +4118,7 @@ class ReportsView(APIView):
             })
 
         elif report_type == "patient_demographics":
+            # Patients seen in the date range, grouped by age band and gender.
             # Distinct patients who had a visit inside the selected date range —
             # same range as the rest of the overview charts on this page.
             visit_source = Visit.objects.filter(visit_date__date__gte=date_from, visit_date__date__lte=date_to)
@@ -3094,6 +4154,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "date_from": date_from, "date_to": date_to, "branch_name": branch_name, **data})
 
         elif report_type == "disease_top_12m":
+            # Top 10 diagnosed diseases over a rolling 12-month window.
             # Rolling 12-month window ending today — deliberately ignores
             # date_from/date_to, this chart has no filter of its own.
             months = _last_12_months(date.today())
@@ -3136,6 +4197,7 @@ class ReportsView(APIView):
             return Response({"type": report_type, "start": start.isoformat(), "end": end.isoformat(), "branch_name": branch_name, **data})
 
         elif report_type == "disease_monthly_detail":
+            # Drill-down for ONE diagnosis in ONE month (?icd10_code=&year=&month=): cases by age group and gender.
             icd10_code = request.query_params.get("icd10_code")
             if not icd10_code:
                 return Response({"detail": "icd10_code query param is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -3189,8 +4251,11 @@ class ReportsView(APIView):
 
         else:
             return Response({"detail": "Unknown report type."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        
+
+
+# ---------------------------------------------------------------------------
+# Bill adjustments + bulk payments
+# ---------------------------------------------------------------------------
 from rest_framework import status, viewsets, mixins
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -3199,17 +4264,19 @@ from django.db import transaction
 
 # Ensure your app imports (models, serializers, generate_qr_code, permissions) are present above
 
-# Roles allowed to grant a discount or waiver on a bulk payment. Tighten this
-# (e.g. drop CASHIER) if your hospital requires management approval for them.
-BULK_ADJUSTMENT_ROLES = (Role.CASHIER, Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+# Roles that may take part in a discount / waiver at the till.
+BULK_ADJUSTMENT_ROLES = (Role.CASHIER, Role.PHARMACIST, Role.ACCOUNTANT, Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+
 # ---------------------------------------------------------------------------
 # Bill adjustments: discount / waiver APPROVED by a doctor / accountant / admin
 # ---------------------------------------------------------------------------
-ADJUSTMENT_APPROVER_ROLES = (Role.DOCTOR, Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+
+# Roles that may approve (create / cancel) a discount or waiver in advance.
+ADJUSTMENT_APPROVER_ROLES = (Role.DOCTOR, Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN, Role.DOCTOR,)
 
 # Roles that may grant a discount/waiver straight at the till WITHOUT a prior approval.
 # Cashiers are deliberately NOT here: they can only apply what has been approved.
-BULK_DIRECT_ADJUSTMENT_ROLES = (Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
+BULK_DIRECT_ADJUSTMENT_ROLES = (Role.ACCOUNTANT, Role.SUPER_ADMIN, Role.GROUP_ADMIN, Role.DOCTOR,)
 
 
 def adjustment_branch_id(request):
@@ -3231,6 +4298,7 @@ def adjustment_branch_id(request):
 
 
 def outstanding_invoices_at(patient, branch_id):
+    """Returns ([unpaid invoices with a balance, oldest first], total outstanding) for a patient at a branch."""
     invoices = (
         Invoice.objects.filter(patient=patient, branch_id=branch_id)
         .exclude(status__in=["PAID", "CANCELLED"])
@@ -3270,10 +4338,12 @@ class BillAdjustmentApprovalViewSet(BaseModelViewSet):
     http_method_names = ["get", "post", "head", "options"]
 
     def _require_approver(self, request):
+        """Only approver roles may use this endpoint."""
         if request.user.role not in ADJUSTMENT_APPROVER_ROLES:
             raise PermissionDenied("Only a doctor, accountant or administrator can approve discounts and waivers.")
 
     def get_queryset(self):
+        """Branch-scoped; ?usable=true limits to active, unexpired approvals."""
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
@@ -3284,10 +4354,12 @@ class BillAdjustmentApprovalViewSet(BaseModelViewSet):
         return qs
 
     def list(self, request, *args, **kwargs):
+        """List approvals (approver roles only)."""
         self._require_approver(request)
         return super().list(request, *args, **kwargs)
 
     def retrieve(self, request, *args, **kwargs):
+        """Retrieve one approval (approver roles only)."""
         self._require_approver(request)
         return super().retrieve(request, *args, **kwargs)
 
@@ -3325,6 +4397,7 @@ class BillAdjustmentApprovalViewSet(BaseModelViewSet):
         })
 
     def create(self, request, *args, **kwargs):
+        """Approve a discount / waiver for a patient, capped at what they still owe (minus already-approved amounts)."""
         self._require_approver(request)
         serializer = CreateBillAdjustmentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -3370,7 +4443,7 @@ class BillAdjustmentApprovalViewSet(BaseModelViewSet):
         approval.cancelled_at = timezone.now()
         approval.save(update_fields=["status", "cancelled_by", "cancelled_at"])
         return Response(BillAdjustmentApprovalSerializer(approval).data)
-    
+
 
 class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     """
@@ -3458,6 +4531,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         has_adjustment = discount > 0 or waiver > 0
         direct_ok = request.user.role in BULK_DIRECT_ADJUSTMENT_ROLES
 
+        # Who may give a discount / waiver, and whether it needs a prior approval.
         if has_adjustment and request.user.role not in BULK_ADJUSTMENT_ROLES:
             raise PermissionDenied("You are not permitted to grant discounts or waivers.")
         if has_adjustment and not apply_approvals and not direct_ok:
@@ -3473,6 +4547,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(request.user)
 
+        # Load the selected invoices (outstanding only, at the user's branch) oldest first.
         invoices_qs = Invoice.objects.filter(id__in=data["invoice_ids"], patient=patient).exclude(status__in=["PAID", "CANCELLED"])
         if accessible is not None:
             invoices_qs = invoices_qs.filter(branch_id__in=accessible)
@@ -3486,6 +4561,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         if found_ids != requested_ids:
             raise ValidationError({"invoice_ids": "One or more selected invoices are not outstanding invoices at your branch."})
 
+        # Payment + discount + waiver can never exceed what is owed.
         total_owed = sum((inv.balance for inv in invoices), start=Decimal("0"))
         if cash + discount + waiver > total_owed:
             raise ValidationError({
@@ -3495,6 +4571,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                 )
             })
 
+        # Anything not covered stays open (an installment).
         balance_remaining = total_owed - cash - discount - waiver
 
         with transaction.atomic():
@@ -3532,6 +4609,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                         f"administrator to approve the extra amount."
                     )})
 
+            # The combined receipt record.
             bulk_payment = BulkPayment.objects.create(
                 patient=patient,
                 total_amount=cash,
@@ -3547,6 +4625,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                 approval=used_approvals[0] if used_approvals else None,
             )
 
+            # Spread discount -> cash -> waiver across the invoices, oldest first.
             left_discount, left_cash, left_waiver = discount, cash, waiver
 
             for invoice in invoices:
@@ -3565,11 +4644,13 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                 if d + p + w <= 0:
                     continue
 
+                # A discount / waiver reduces the invoice amount itself.
                 adjustment = d + w
                 if adjustment > 0:
                     invoice.amount = invoice.amount - adjustment
                     invoice.save(update_fields=["amount"])
 
+                # One real Payment row per invoice (may be KES 0 for adjustment-only settlements).
                 payment = Payment.objects.create(
                     invoice=invoice,
                     amount=p,
@@ -3590,6 +4671,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
                 left_cash -= p
                 left_waiver -= w
 
+            # QR code that links to the public-ish verification endpoint.
             verification_url = f"{request.build_absolute_uri('/')[:-1]}/api/qr-verify/bulk-payment/{bulk_payment.id}/"
             qr_payload = f"BULK-RECEIPT:{bulk_payment.receipt_number}|VERIFY:{verification_url}"
             bulk_payment.qr_code = generate_qr_code(qr_payload, f"bulk_receipt_{bulk_payment.receipt_number}")
@@ -3597,8 +4679,6 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
 
         return Response(BulkPaymentSerializer(bulk_payment, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
-
-    
     @action(detail=True, methods=["get"], url_path="receipt")
     def receipt(self, request, pk=None):
         """Combined receipt — every invoice covered by this bulk transaction, with per-service breakdown."""
@@ -3606,6 +4686,7 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         return Response(BulkPaymentSerializer(bulk_payment, context={"request": request}).data)
 
     def list(self, request, *args, **kwargs):
+        """List bulk payments (paginated when pagination is enabled)."""
         queryset = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(queryset)
         if page is not None:
@@ -3614,6 +4695,10 @@ class BulkPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, views
         serializer = BulkPaymentSerializer(queryset, many=True, context={"request": request})
         return Response(serializer.data)
 
+
+# ---------------------------------------------------------------------------
+# QR verification / scan lookup
+# ---------------------------------------------------------------------------
 class QRVerifyBulkPaymentView(APIView):
     """
     GET /api/qr-verify/bulk-payment/<id>/
@@ -3644,21 +4729,27 @@ class QRVerifyBulkPaymentView(APIView):
 
 
 class QRScanLookupView(APIView):
+    """
+    POST /api/qr-scan/  { raw_text }
+    Looks up a scanned QR code by its prefix: BULK-RECEIPT:, RECEIPT: (single
+    payment) or OTC: (walk-in sale), and returns what it points to.
+    """
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
         # Support multiple frontend property naming styles
         raw_text = (
-            request.data.get("raw_text") 
-            or request.data.get("qr_data") 
-            or request.data.get("text") 
-            or request.data.get("data") 
+            request.data.get("raw_text")
+            or request.data.get("qr_data")
+            or request.data.get("text")
+            or request.data.get("data")
             or ""
         ).strip()
 
         if not raw_text:
             return Response({"detail": "No QR text provided."}, status=400)
 
+        # Combined (bulk) payment receipt.
         if raw_text.startswith("BULK-RECEIPT:"):
             receipt_number = raw_text.split("|")[0].replace("BULK-RECEIPT:", "").strip()
             bulk_payment = BulkPayment.objects.filter(receipt_number=receipt_number).first()
@@ -3673,6 +4764,7 @@ class QRScanLookupView(APIView):
                 "detail_url": f"/billing/bulk-payment/{bulk_payment.id}/receipt",
             })
 
+        # Single-invoice payment receipt.
         if raw_text.startswith("RECEIPT:"):
             receipt_number = raw_text.split("|")[0].replace("RECEIPT:", "").strip()
             payment = Payment.objects.filter(receipt_number=receipt_number).first()
@@ -3687,6 +4779,7 @@ class QRScanLookupView(APIView):
                 "detail_url": f"/billing/payments?invoice={payment.invoice_id}",
             })
 
+        # Walk-in OTC sale receipt.
         if raw_text.startswith("OTC:"):
             sale_number = raw_text.split("|")[0].replace("OTC:", "").strip()
             sale = OTCSale.objects.filter(sale_number=sale_number).first()
@@ -3702,10 +4795,14 @@ class QRScanLookupView(APIView):
             })
 
         return Response({"valid": False, "detail": "QR code format not recognized by this system."}, status=400)
-    
-    
-    
+
+
+# ---------------------------------------------------------------------------
+# IT Support dashboard
+# ---------------------------------------------------------------------------
 class ITSupportDashboardView(APIView):
+    """IT Support dashboard: ticket, lockout and login-attempt cards plus 7-day ticket trend and breakdown charts."""
+
     permission_classes = [IsITSupportOrSuperAdmin]
 
     def get(self, request):
@@ -3730,4 +4827,199 @@ class ITSupportDashboardView(APIView):
             "line": {"title": "Tickets Raised — Last 7 Days", "data": ticket_trend},
             "bar": {"title": "Open Tickets by Category", "data": [{"name": r["category"], "value": r["count"]} for r in ticket_by_category]},
             "pie": {"title": "Open Tickets by Priority", "data": [{"name": r["priority"], "value": r["count"]} for r in ticket_by_priority]},
+        })
+
+
+
+# ---------------------------------------------------------------------------
+# Revenue generated today, per staff member (owner view)
+# ---------------------------------------------------------------------------
+# Columns shown in the table, in order. Keys match the "amounts" dict in the response.
+STAFF_REVENUE_COLUMNS = [
+    ("opd", "Consultation (OPD)"),
+    ("lab", "Laboratory"),
+    ("radiology", "Radiology"),
+    ("pharmacy", "Pharmacy (Rx)"),
+    ("procedures", "Procedures"),
+    ("ipd", "Inpatient (IPD / Admissions)"),
+    ("emergency", "Emergency"),
+    ("otc", "OTC Sales"),
+    ("other", "Other (MCH etc.)"),
+]
+
+_SOURCE_TO_COLUMN = {
+    InvoiceSourceType.CONSULTATION: "opd",
+    InvoiceSourceType.LAB: "lab",
+    InvoiceSourceType.RADIOLOGY: "radiology",
+    InvoiceSourceType.PHARMACY: "pharmacy",
+    InvoiceSourceType.PROCEDURE: "procedures",
+    InvoiceSourceType.INPATIENT: "ipd",
+    InvoiceSourceType.EMERGENCY: "emergency",
+}
+
+
+def can_view_staff_revenue(user):
+    """
+    Who may see the per-staff revenue table: admins, superusers, and the hospital
+    owner even though his account has the DOCTOR role. Add his username to
+    settings.HOSPITAL_OWNER_USERNAMES (e.g. ["drowner"]).
+    """
+    return bool(
+        user.is_superuser
+        or user.role in (Role.GROUP_ADMIN, Role.SUPER_ADMIN)
+        or user.username in getattr(settings, "HOSPITAL_OWNER_USERNAMES", [])
+    )
+
+
+def _invoice_owner_id(inv):
+    """
+    The staff member an invoice is credited to:
+      LAB / RADIOLOGY -> the doctor who ordered the test
+      PHARMACY        -> the doctor who wrote the prescription
+      PROCEDURE       -> who performed it
+      everything else -> the doctor of the visit's consultation (else visit.doctor)
+    Returns None when nobody can be identified.
+    """
+    st = inv.source_type
+    if st == InvoiceSourceType.LAB:
+        o = next(iter(inv.lab_orders.all()), None)
+        if o and o.ordered_by_id:
+            return o.ordered_by_id
+    elif st == InvoiceSourceType.RADIOLOGY:
+        o = next(iter(inv.radiology_orders.all()), None)
+        if o and o.ordered_by_id:
+            return o.ordered_by_id
+    elif st == InvoiceSourceType.PHARMACY:
+        d = next(iter(inv.pharmacy_dispenses.all()), None)
+        if d and d.prescription.consultation.doctor_id:
+            return d.prescription.consultation.doctor_id
+    elif st == InvoiceSourceType.PROCEDURE:
+        p = next(iter(inv.consultation_procedures.all()), None)
+        if p:
+            return p.performed_by_id or p.consultation.doctor_id
+
+    visit = inv.visit
+    if visit:
+        c = getattr(visit, "consultation", None)
+        if c and c.doctor_id:
+            return c.doctor_id
+        return visit.doctor_id
+    return None
+
+
+class StaffRevenueTodayView(APIView):
+    """
+    GET /api/staff-revenue/today/
+    Money generated TODAY, per staff member, split by source (OPD, lab, radiology,
+    pharmacy, procedures, IPD, emergency, OTC). "Total" is what was billed today;
+    "collected" is what has been paid on those bills. Branch-scoped.
+    Owner / admin only.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not can_view_staff_revenue(request.user):
+            raise PermissionDenied("You are not permitted to view staff revenue.")
+
+        from branches.permissions import get_accessible_branch_ids
+        accessible = get_accessible_branch_ids(request.user)  # None = every branch
+
+        today = timezone.localdate()
+        zero = Decimal("0")
+        keys = [k for k, _ in STAFF_REVENUE_COLUMNS]
+        stats = {}
+
+        def row(uid):
+            return stats.setdefault(uid, {
+                "amounts": {k: zero for k in keys}, "total": zero, "collected": zero, "actions": 0,
+            })
+
+        # ---- 1. Invoices raised today ------------------------------------------
+        invoices = (
+            Invoice.objects.filter(created_at__date=today)
+            .exclude(status=InvoiceStatus.CANCELLED)
+            .exclude(source_type=InvoiceSourceType.PREVIOUS_RECORDS)  # old balances are not new revenue
+            .select_related("visit__consultation")
+            .prefetch_related(
+                "lab_orders", "radiology_orders",
+                "pharmacy_dispenses__prescription__consultation",
+                "consultation_procedures__consultation",
+            )
+        )
+        if accessible is not None:
+            invoices = invoices.filter(Q(branch_id__in=accessible) | Q(visit__branch_id__in=accessible))
+
+        for inv in invoices:
+            r = row(_invoice_owner_id(inv))
+            col = _SOURCE_TO_COLUMN.get(inv.source_type, "other")
+            r["amounts"][col] += inv.amount
+            r["total"] += inv.amount
+            r["collected"] += inv.amount_paid
+
+        # ---- 2. Walk-in OTC sales today (credited to whoever served) -----------
+        sales = OTCSale.objects.filter(sold_at__date=today)
+        if accessible is not None:
+            sales = sales.filter(branch_id__in=accessible)
+        for s in sales:
+            r = row(s.served_by_id)
+            r["amounts"]["otc"] += s.total_amount
+            r["total"] += s.total_amount
+            r["collected"] += s.amount_paid
+            r["actions"] += 1
+
+        # ---- 3. Activity counts: how much each person used the system ----------
+        def add_actions(qs, field, branch_path):
+            if accessible is not None:
+                qs = qs.filter(**{f"{branch_path}__in": accessible})
+            for item in qs.values(field).annotate(n=Count("id")):
+                if item[field] or item[field] is None:
+                    row(item[field])["actions"] += item["n"]
+
+        add_actions(Consultation.objects.filter(started_at__date=today), "doctor_id", "visit__branch_id")
+        add_actions(LabOrder.objects.filter(ordered_at__date=today), "ordered_by_id", "consultation__visit__branch_id")
+        add_actions(RadiologyOrder.objects.filter(ordered_at__date=today), "ordered_by_id", "consultation__visit__branch_id")
+        add_actions(Prescription.objects.filter(created_at__date=today), "consultation__doctor_id", "consultation__visit__branch_id")
+        add_actions(ConsultationProcedure.objects.filter(performed_at__date=today), "performed_by_id", "consultation__visit__branch_id")
+
+        # ---- 4. Build the response ---------------------------------------------
+        users = {u.id: u for u in User.objects.filter(id__in=[uid for uid in stats if uid])}
+
+        rows, totals = [], {k: zero for k in keys}
+        grand_total = grand_collected = zero
+        grand_actions = 0
+        for uid, r in stats.items():
+            u = users.get(uid)
+            rows.append({
+                "id": str(uid) if uid else None,
+                "name": (u.get_full_name() or u.username) if u else "Unattributed / system",
+                "role": u.get_role_display() if hasattr(u, "get_role_display") else (u.role if u else ""),
+                "amounts": {k: float(v) for k, v in r["amounts"].items()},
+                "total": float(r["total"]),
+                "collected": float(r["collected"]),
+                "actions": r["actions"],
+            })
+            for k in keys:
+                totals[k] += r["amounts"][k]
+            grand_total += r["total"]
+            grand_collected += r["collected"]
+            grand_actions += r["actions"]
+
+        # Biggest earners first; the "unattributed" row always last.
+        rows.sort(key=lambda x: (x["id"] is None, -x["total"]))
+
+        top_key = max(keys, key=lambda k: totals[k]) if grand_total > 0 else None
+        labels = dict(STAFF_REVENUE_COLUMNS)
+
+        return Response({
+            "date": today.isoformat(),
+            "columns": [{"key": k, "label": l} for k, l in STAFF_REVENUE_COLUMNS],
+            "rows": rows,
+            "totals": {
+                "amounts": {k: float(v) for k, v in totals.items()},
+                "total": float(grand_total),
+                "collected": float(grand_collected),
+                "actions": grand_actions,
+            },
+            "top_source": {"key": top_key, "label": labels[top_key], "amount": float(totals[top_key])} if top_key else None,
         })

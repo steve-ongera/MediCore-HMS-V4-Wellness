@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useContext } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "../../context/ToastContext";
 import {
@@ -6,6 +6,8 @@ import {
   getDepartments,
   getFollowUpStatus,
 } from "../../services/api";
+import { AuthContext } from "../../context/AuthContext";
+import { ROLES } from "../../utils/roles";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import PatientSearch from "../../components/PatientSearch";
 import { formatCurrency, formatDate } from "../../utils/formatters";
@@ -23,6 +25,14 @@ const EMPTY_CARRYOVER = {
   follow_up_valid_until: "",
 };
 
+// Where a freshly registered visit goes next: the triage (nurse) screen.
+// Only nurses and doctors may open it. Anyone else (e.g. reception) is sent
+// to the queue board instead, where the patient now sits in the nurse queue,
+// so they never land on an "unauthorized" page.
+const TRIAGE_PATH = "/nurse";
+const FALLBACK_PATH = "/queue";
+const TRIAGE_ROLES = [ROLES.NURSE, ROLES.DOCTOR];
+
 // Turns a follow_ups array from the API into { [departmentId]: window }.
 const toFollowUpMap = (list = []) => {
   const map = {};
@@ -36,6 +46,7 @@ export default function RegisterVisit() {
   const [loading, setLoading] = useState(false);
   const [departments, setDepartments] = useState([]);
   const navigate = useNavigate();
+  const { user } = useContext(AuthContext);
 
   const [form, setForm] = useState({
     patient: "",
@@ -175,7 +186,8 @@ export default function RegisterVisit() {
       } else {
         toast.success("Visit registered successfully!");
       }
-      navigate("/queue");
+      // Straight on to triage (the visit is now waiting in the nurse queue).
+      navigate(TRIAGE_ROLES.includes(user?.role) ? TRIAGE_PATH : FALLBACK_PATH);
     } catch (err) {
       toast.error(err.message || "Failed to register visit");
     } finally {

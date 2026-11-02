@@ -4,6 +4,7 @@ export default function DoctorHomeDashboard() {
   return (
     <RoleDashboardBase
       eyebrow="Clinical" title="Doctor Dashboard" subtitle="My queue, consultations, and theatre schedule"
+      showStaffRevenue
       quickActions={[
         { to: "/doctor", icon: "bi-clipboard2-pulse", title: "My Queue", desc: "Patients waiting for me" },
         { to: "/doctor/consultations", icon: "bi-journal-medical", title: "Consultations", desc: "My consultation history" },

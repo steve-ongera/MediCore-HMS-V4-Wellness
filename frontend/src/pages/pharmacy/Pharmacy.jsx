@@ -34,6 +34,22 @@ const asList = (r) => r?.results ?? r ?? [];
 const initials = (n = "") => n.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "?";
 const sum = (items, f) => items.reduce((s, i) => s + Number(f(i) || 0), 0);
 
+// A custom line amount (set by the doctor, e.g. 6 tabs for KES 100) covers the
+// whole prescribed quantity, so it is scaled when fewer units are dispensed.
+// Same rule the backend uses when it raises the pharmacy invoice.
+const lineTotal = (it, q) => {
+  const n = Number(q || 0);
+  const raw =
+    it.line_amount != null && Number(it.quantity)
+      ? (Number(it.line_amount) * n) / Number(it.quantity)
+      : Number(it.unit_price || 0) * n;
+  return Math.round(raw * 100) / 100;
+};
+const effectiveUnitPrice = (it) =>
+  it.line_amount != null && Number(it.quantity)
+    ? Number(it.line_amount) / Number(it.quantity)
+    : Number(it.unit_price || 0);
+
 function Pill({ tone = "slate", children }) {
   return <span className={`ph-pill ph-pill--${tone}`}><span className="ph-pill__dot" />{children}</span>;
 }
@@ -203,11 +219,12 @@ export default function Pharmacy() {
   const isSel = (it) => selected[it.id] ?? isActionable(it);
   const getQty = (it) => qty[it.id] ?? it.quantity;
 
-  // Running total of the medicines currently ticked, at the normal unit price.
+  // Running total of the medicines currently ticked. Uses the doctor's custom
+  // line amount when one was set, otherwise the normal unit price.
   const billTotal = activeGroup
     ? activeGroup.items
         .filter((it) => isActionable(it) && isSel(it))
-        .reduce((s, it) => s + Number(it.unit_price || 0) * Number(getQty(it) || 0), 0)
+        .reduce((s, it) => s + lineTotal(it, getQty(it)), 0)
     : 0;
 
   // Quick-edit a medicine's normal price from the prescription row.
@@ -579,7 +596,8 @@ export default function Pharmacy() {
             {tab === "pending" && (
               <div className="ph-hint">
                 <i className="bi bi-info-circle me-1" />
-                Check the <strong>unit price</strong> and <strong>total</strong> of each medicine. If a price is wrong, click the
+                Check the <strong>unit price</strong> and <strong>total</strong> of each medicine. If the doctor agreed a
+                <strong> custom price</strong> for a line, it is shown here and used for billing. Otherwise, if a price is wrong, click the
                 pencil next to it to correct it before billing. Tick the medicines you have and prepare them together — the invoice
                 uses the price for the payment method chosen below. Stock is <strong>not</strong> deducted yet. Medicines you don't stock: use
                 <strong> Not in stock</strong> — they are not billed, and the patient is advised to buy them at another pharmacy.
@@ -691,8 +709,11 @@ function PendingRow({
   onCancelUnavail, onConfirmUnavail, onRestore,
 }) {
   const asking = unavail?.id === it.id;
-  const unitPrice = Number(it.unit_price || 0);
-  const total = unitPrice * Number(qty || 0);
+  // If the doctor agreed a custom total for this line, use it (scaled to the
+  // quantity being dispensed); otherwise fall back to the medicine's unit price.
+  const isCustom = it.line_amount != null;
+  const unitPrice = effectiveUnitPrice(it);
+  const total = lineTotal(it, qty);
 
   const [editingPrice, setEditingPrice] = useState(false);
   const [priceVal, setPriceVal] = useState("");
@@ -733,11 +754,14 @@ function PendingRow({
             <div className="ph-price">
               <div>
                 <div className="ph-strong">{formatCurrency(unitPrice)}</div>
-                <div className="ph-muted">per unit</div>
+                <div className="ph-muted">{isCustom ? "custom price" : "per unit"}</div>
               </div>
-              <button className="ph-icon-btn" title="Edit medicine price" onClick={startEdit}>
-                <i className="bi bi-pencil-square" />
-              </button>
+              {/* The medicine's list price is ignored when a custom amount is set, so no pencil there. */}
+              {!isCustom && (
+                <button className="ph-icon-btn" title="Edit medicine price" onClick={startEdit}>
+                  <i className="bi bi-pencil-square" />
+                </button>
+              )}
             </div>
           )}
         </td>

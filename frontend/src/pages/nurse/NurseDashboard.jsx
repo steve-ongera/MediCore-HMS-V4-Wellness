@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "../../context/ToastContext";
-import { getMyQueue, saveVitals } from "../../services/api";
+import { getMyQueue, saveVitals, getLatestVitals } from "../../services/api";
 import StatusBadge from "../../components/StatusBadge";
 import Modal from "../../components/Modal";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import PatientSearch from "../../components/PatientSearch";
-import { formatTimeAgo } from "../../utils/formatters";
+import { formatTimeAgo, formatDateTime } from "../../utils/formatters";
 
 const EMPTY_VITALS = {
   weight_kg: "",
@@ -18,7 +19,11 @@ const EMPTY_VITALS = {
   oxygen_saturation: "",
 };
 
+const VITAL_FIELDS = Object.keys(EMPTY_VITALS);
+
 export default function NurseDashboard() {
+  const navigate = useNavigate();
+
   const [queue, setQueue] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedPatient, setSelectedPatient] = useState(null);
@@ -30,6 +35,13 @@ export default function NurseDashboard() {
 
   const [vitals, setVitals] = useState(EMPTY_VITALS);
   const [errors, setErrors] = useState({});
+
+  // Previous vitals found for this patient (null = none / not loaded).
+  // When set, the form was pre-filled and no field is mandatory.
+  const [prefill, setPrefill] = useState(null);
+  const [loadingPrev, setLoadingPrev] = useState(false);
+  // Guards against a slow response landing after the modal was closed / another patient opened
+  const requestId = useRef(0);
 
   useEffect(() => {
     loadQueue();
@@ -65,32 +77,42 @@ export default function NurseDashboard() {
     if (errors[name]) setErrors((prev) => ({ ...prev, [name]: "" }));
   };
 
+  // All fields are mandatory ONLY for a patient with no previous vitals.
+  // If vitals were pre-filled, nothing is mandatory (but the form can't be saved fully empty).
+  const mustFill = !prefill;
+
   const validateVitals = () => {
     const newErrors = {};
-    if (!vitals.weight_kg || parseFloat(vitals.weight_kg) <= 0) {
-      newErrors.weight_kg = "Weight is required";
+
+    if (mustFill) {
+      if (!vitals.weight_kg || parseFloat(vitals.weight_kg) <= 0) newErrors.weight_kg = "Weight is required";
+      if (!vitals.height_cm || parseFloat(vitals.height_cm) <= 0) newErrors.height_cm = "Height is required";
+      if (!vitals.temperature_c) newErrors.temperature_c = "Temperature is required";
+      if (!vitals.pulse_bpm || parseInt(vitals.pulse_bpm) <= 0) newErrors.pulse_bpm = "Pulse is required";
+      if (!vitals.bp_systolic || parseInt(vitals.bp_systolic) <= 0) newErrors.bp_systolic = "Systolic BP is required";
+      if (!vitals.bp_diastolic || parseInt(vitals.bp_diastolic) <= 0) newErrors.bp_diastolic = "Diastolic BP is required";
+    } else {
+      const anyValue = VITAL_FIELDS.some((f) => String(vitals[f]).trim() !== "");
+      if (!anyValue) {
+        toast.error("Enter at least one vital sign");
+        return false;
+      }
+      // BP is a pair: if one half is given, the other must be too.
+      if (vitals.bp_systolic && !vitals.bp_diastolic) newErrors.bp_diastolic = "Enter diastolic too";
+      if (vitals.bp_diastolic && !vitals.bp_systolic) newErrors.bp_systolic = "Enter systolic too";
     }
-    if (!vitals.height_cm || parseFloat(vitals.height_cm) <= 0) {
-      newErrors.height_cm = "Height is required";
-    }
-    if (!vitals.temperature_c) newErrors.temperature_c = "Temperature is required";
-    if (!vitals.pulse_bpm || parseInt(vitals.pulse_bpm) <= 0) {
-      newErrors.pulse_bpm = "Pulse is required";
-    }
-    if (!vitals.bp_systolic || parseInt(vitals.bp_systolic) <= 0) {
-      newErrors.bp_systolic = "Systolic BP is required";
-    }
-    if (!vitals.bp_diastolic || parseInt(vitals.bp_diastolic) <= 0) {
-      newErrors.bp_diastolic = "Diastolic BP is required";
-    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
   const closeVitalsModal = () => {
+    requestId.current += 1; // ignore any in-flight previous-vitals response
     setShowVitalsModal(false);
     setSelectedPatient(null);
     setVitals(EMPTY_VITALS);
+    setPrefill(null);
+    setLoadingPrev(false);
     setErrors({});
   };
 
@@ -98,15 +120,18 @@ export default function NurseDashboard() {
     e.preventDefault();
     if (!validateVitals()) return;
 
+    // Send only the fields that have a value (blank strings are not valid numbers for the API).
+    const filled = {};
+    VITAL_FIELDS.forEach((f) => {
+      if (String(vitals[f]).trim() !== "") filled[f] = vitals[f];
+    });
+
     setSubmitting(true);
     try {
-      await saveVitals({
-        visit: selectedPatient.visit,
-        ...vitals,
-      });
+      await saveVitals({ visit: selectedPatient.visit, ...filled });
       toast.success("Vitals recorded successfully!");
       closeVitalsModal();
-      loadQueue();
+      navigate("/doctor");
     } catch (err) {
       toast.error(err.message || "Failed to record vitals");
     } finally {
@@ -114,9 +139,43 @@ export default function NurseDashboard() {
     }
   };
 
-  const openVitalsModal = (entry) => {
+  // Opens the modal and, in the background, fetches this patient's most recent
+  // vitals from an earlier visit so the nurse only has to update what changed.
+  const openVitalsModal = async (entry) => {
+    const myRequest = ++requestId.current;
+
     setSelectedPatient(entry);
+    setVitals(EMPTY_VITALS);
+    setPrefill(null);
+    setErrors({});
     setShowVitalsModal(true);
+    setLoadingPrev(true);
+
+    try {
+      const res = await getLatestVitals({ patient: entry.patient, exclude_visit: entry.visit });
+      if (myRequest !== requestId.current) return; // modal closed / changed meanwhile
+
+      if (res?.found) {
+        const v = res.vitals || {};
+        const next = {};
+        VITAL_FIELDS.forEach((f) => {
+          next[f] = v[f] === null || v[f] === undefined ? "" : String(v[f]);
+        });
+        setVitals(next);
+        setPrefill({ visit_number: res.visit_number, recorded_at: res.recorded_at });
+      }
+    } catch {
+      // Silent: if the lookup fails the nurse simply fills in the form as before.
+    } finally {
+      if (myRequest === requestId.current) setLoadingPrev(false);
+    }
+  };
+
+  // Lets the nurse discard the pre-filled values and enter everything fresh.
+  const startBlank = () => {
+    setVitals(EMPTY_VITALS);
+    setPrefill(null);
+    setErrors({});
   };
 
   if (loading) return <LoadingSpinner />;
@@ -221,9 +280,7 @@ export default function NurseDashboard() {
                 <button
                   type="button"
                   className="btn btn-primary btn-block"
-                  onClick={() => {
-                    window.location.href = "/queue";
-                  }}
+                  onClick={() => navigate("/queue")}
                 >
                   <i className="bi bi-hourglass-split  me-1"></i>
                   View Full Queue
@@ -276,7 +333,7 @@ export default function NurseDashboard() {
               type="button"
               className="btn btn-primary"
               onClick={handleSubmitVitals}
-              disabled={submitting}
+              disabled={submitting || loadingPrev}
             >
               {submitting ? (
                 <>
@@ -307,10 +364,49 @@ export default function NurseDashboard() {
           </div>
         )}
 
+        {/* Previous-vitals status */}
+        {loadingPrev && (
+          <div className="text-sm text-tertiary" style={{ marginBottom: "var(--space-4)", display: "flex", alignItems: "center", gap: 8 }}>
+            <span className="spinner" style={{ width: 14, height: 14 }} />
+            Checking for previous vitals...
+          </div>
+        )}
+
+        {prefill && !loadingPrev && (
+          <div
+            style={{
+              marginBottom: "var(--space-4)",
+              padding: "var(--space-3)",
+              background: "#fff8e6",
+              border: "1px solid #f3d9a0",
+              borderRadius: "var(--radius-md)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+              flexWrap: "wrap",
+            }}
+          >
+            <div className="text-sm">
+              <i className="bi bi-clock-history me-1"></i>
+              <strong>Loaded from the last visit</strong>
+              {prefill.visit_number ? ` (${prefill.visit_number}` : " ("}
+              {prefill.recorded_at ? `, ${formatDateTime(prefill.recorded_at)})` : ")"}.
+              <div className="text-xs text-tertiary" style={{ marginTop: 2 }}>
+                These are old readings. Re-measure and update anything that has changed, then save.
+                No field is mandatory.
+              </div>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={startBlank}>
+              Start blank
+            </button>
+          </div>
+        )}
+
         <div className="field-row">
           <div className="field">
             <label className="field-label" htmlFor="vitals_weight">
-              Weight (kg) <span className="required">*</span>
+              Weight (kg) {mustFill && <span className="required">*</span>}
             </label>
             <input
               id="vitals_weight"
@@ -326,7 +422,7 @@ export default function NurseDashboard() {
           </div>
           <div className="field">
             <label className="field-label" htmlFor="vitals_height">
-              Height (cm) <span className="required">*</span>
+              Height (cm) {mustFill && <span className="required">*</span>}
             </label>
             <input
               id="vitals_height"
@@ -345,7 +441,7 @@ export default function NurseDashboard() {
         <div className="field-row">
           <div className="field">
             <label className="field-label" htmlFor="vitals_temperature">
-              Temperature (°C) <span className="required">*</span>
+              Temperature (°C) {mustFill && <span className="required">*</span>}
             </label>
             <input
               id="vitals_temperature"
@@ -361,7 +457,7 @@ export default function NurseDashboard() {
           </div>
           <div className="field">
             <label className="field-label" htmlFor="vitals_pulse">
-              Pulse (BPM) <span className="required">*</span>
+              Pulse (BPM) {mustFill && <span className="required">*</span>}
             </label>
             <input
               id="vitals_pulse"
@@ -409,7 +505,7 @@ export default function NurseDashboard() {
 
         <div className="field">
           <label className="field-label">
-            Blood Pressure <span className="required">*</span>
+            Blood Pressure {mustFill && <span className="required">*</span>}
           </label>
           <div className="field-row">
             <div className="field">

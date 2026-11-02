@@ -3,6 +3,11 @@ import { useNavigate } from "react-router-dom";
 import { PAGE_REGISTRY } from "../config/pageRegistry.js";
 import { useAuth } from "../context/AuthContext.jsx";
 
+// Roles that can open every page in the app (App.jsx gives doctors blanket
+// access through allow()), so search must show them every page too.
+// To give another role the same search access, add it to this list.
+const SEARCH_ALL_PAGES_ROLES = ["DOCTOR"];
+
 export default function PageSearch() {
   const navigate = useNavigate();
   const { hasRole } = useAuth();
@@ -15,10 +20,11 @@ export default function PageSearch() {
 
   // Only pages this user is actually allowed to see — search never leaks
   // a page's existence to someone without access to it.
-  const visiblePages = useMemo(
-    () => PAGE_REGISTRY.filter((p) => (p.roles === undefined ? true : hasRole(...p.roles))),
-    [hasRole]
-  );
+  // Doctors can open every page, so they get the full list.
+  const visiblePages = useMemo(() => {
+    if (hasRole(...SEARCH_ALL_PAGES_ROLES)) return PAGE_REGISTRY;
+    return PAGE_REGISTRY.filter((p) => (p.roles === undefined ? true : hasRole(...p.roles)));
+  }, [hasRole]);
 
   const results = useMemo(() => {
     if (!query.trim()) return [];

@@ -3,23 +3,56 @@ import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom"
 import { toast } from "../../context/ToastContext";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { getConsultation, saveConsultation, deleteConsultation } from "../../services/api";
+import QRCode from "qrcode"; // npm i qrcode
+import {
+  getConsultation,
+  saveConsultation,
+  deleteConsultation,
+  addDiagnosis,
+  removeConsultationDiagnosis,
+  setPrimaryDiagnosis,
+  addConsultationProcedure,
+  updateConsultationProcedure,
+  deleteConsultationProcedure,
+  deletePrescription,
+  createLabOrder,
+  deleteLabOrder,
+  createRadiologyOrder,
+  deleteRadiologyOrder,
+  getRadiologyTestCatalog,
+  getVisit,
+  getPatientBilling,
+} from "../../services/api";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import StatusBadge from "../../components/StatusBadge";
 import ConfirmDialog from "../../components/ConfirmDialog";
-import { formatDate, formatDateTime, initials } from "../../utils/formatters";
+import Modal from "../../components/Modal";
+import PrescriptionModal from "../../components/PrescriptionModal";
+import LabTestSearch from "../../components/LabTestSearch";
+import DiagnosisSearch from "../../components/DiagnosisSearch";
+import { formatCurrency, formatDate, formatDateTime, initials } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
+// To use a different image on the right, import it here, e.g.:
+// import clinicLogo from "../../assets/clinic-logo.png";
 
 // ---------------------------------------------------------------------------
 // PDF — EDIT THESE: clinic details shown on the PDF header/footer
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
+  subtitle: "(Kwa Dr. Gordon)", // shown under the clinic name ("" to hide)
   addressLine1: "P.O BOX 80700, MOMBASA", // <-- your P.O. Box + address
   addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com", // <-- phone + email
   motto: "YOUR HEALTH, OUR PRIORITY", // <-- motto ("" to hide)
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)", // ("" to hide)
+};
+
+// PDF header logos: one at the far left, one at the far right.
+// Both use the same image for now. Point `right` at a second import to change it.
+const PDF_LOGOS = {
+  left: medicoreLogo,
+  right: medicoreLogo, // e.g. clinicLogo
 };
 
 const PDF_NAVY = [31, 56, 100];
@@ -53,8 +86,45 @@ const LAYOUT_CSS = `
   gap: var(--space-4, 16px);
   overflow: hidden;
 }
-.cd-sidebar { min-height: 0; min-width: 0; overflow-y: auto; }
+.cd-sidebar {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 1rem);
+}
+.cd-sidebar > .card { flex-shrink: 0; }
+
+/* Billing card rows */
+.ed-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  font-size: 0.875rem;
+}
+.ed-row:last-child { border-bottom: none; }
+.ed-row__label { color: var(--text-muted, #6b7280); }
+.ed-row__value { font-weight: 600; text-align: right; }
+.ed-scroll { max-height: 360px; overflow-y: auto; }
+.ed-bill { padding: 10px 0; border-bottom: 1px solid var(--border, #e5e7eb); font-size: 0.8125rem; }
+.ed-bill:last-child { border-bottom: none; }
+.ed-bill__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ed-bill__sub { color: var(--text-muted, #6b7280); font-size: 0.75rem; margin-top: 2px; }
 .cd-main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+
+.cd-edit-banner {
+  flex-shrink: 0;
+  margin-bottom: var(--space-3, 12px);
+  padding: 10px 14px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--warning-soft, #fef3c7);
+  border: 1px solid var(--warning, #f59e0b);
+  font-size: 0.8125rem;
+}
 
 /* Tab bar: one line, scrolls sideways, edges fade where more tabs are hidden */
 .cd-tabs {
@@ -106,6 +176,16 @@ const LAYOUT_CSS = `
 }
 .cd-orders > .card { min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .cd-orders > .card > .card-header { flex-shrink: 0; }
+
+.cd-chip-btn {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  cursor: pointer;
+  color: inherit;
+  opacity: 0.7;
+}
+.cd-chip-btn:hover { opacity: 1; }
 `;
 
 const EDITABLE_FIELDS = [
@@ -124,10 +204,65 @@ const fieldsFrom = (cons) =>
 
 const humanize = (value) => (value ? value.replace(/_/g, " ") : "—");
 
-// Loads the bundled logo asset and returns it as a PNG data URL, plus its
+// A prescription counts as "already billed" once pharmacy has dispensed it
+// (or the API tells us it has an invoice). Anything else is prescribed but
+// not yet billed, so billing shows it as a pending medicine charge.
+const isRxBilled = (rx) => !!(rx.is_dispensed || rx.is_billed || rx.invoice);
+
+// A medicine is "pending" only if no invoice on this visit already covers it.
+// Matching order: (1) prescription flags, (2) an invoice that references the
+// prescription id or names the medicine, (3) amount cover as a safety net, so
+// a medicine invoice can never be counted twice.
+const MEDICINE_TYPE = /medic|pharm|prescri|drug/i;
+const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+
+const getUnbilledRx = (prescriptions = [], invoices = [], visitId) => {
+  const visitInvoices = invoices.filter((b) => String(b.visit) === String(visitId));
+  const medInvoices = visitInvoices.filter((b) =>
+    MEDICINE_TYPE.test(`${b.source_type || ""} ${b.source_type_display || ""}`)
+  );
+  const candidates = prescriptions.filter((rx) => !rx.is_unavailable);
+
+  const referencedByInvoice = (rx) =>
+    visitInvoices.some(
+      (b) =>
+        sameId(b.prescription, rx.id) ||
+        sameId(b.prescription_id, rx.id) ||
+        sameId(b.source_id, rx.id) ||
+        sameId(b.source_object_id, rx.id) ||
+        sameId(b.object_id, rx.id) ||
+        (medInvoices.includes(b) &&
+          b.description &&
+          rx.medicine_name &&
+          b.description.toLowerCase().includes(rx.medicine_name.toLowerCase()))
+    );
+
+  const billed = candidates.filter((rx) => isRxBilled(rx) || referencedByInvoice(rx));
+  const rest = candidates.filter((rx) => !billed.includes(rx));
+
+  // Safety net: medicine invoice money not yet explained by a matched prescription
+  let uncovered =
+    medInvoices.reduce((s, b) => s + Number(b.amount || 0), 0) -
+    billed.reduce((s, rx) => s + Number(rx.total_amount || 0), 0);
+
+  return rest.filter((rx) => {
+    const t = Number(rx.total_amount || 0);
+    if (t > 0 && uncovered >= t - 0.01) {
+      uncovered -= t;
+      return false; // already covered by an invoice
+    }
+    return true;
+  });
+};
+
+// Loads a logo asset and returns it as a PNG data URL, plus its
 // natural aspect ratio, so it can be embedded in the PDF without distortion.
-const loadLogoDataUrl = () =>
+const loadLogoDataUrl = (src) =>
   new Promise((resolve) => {
+    if (!src) {
+      resolve(null);
+      return;
+    }
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
@@ -143,8 +278,24 @@ const loadLogoDataUrl = () =>
       }
     };
     img.onerror = () => resolve(null);
-    img.src = medicoreLogo;
+    img.src = src;
   });
+
+// Generates a REAL, scannable QR code (PNG data URL) using the `qrcode` package.
+// Returns null if generation fails so the PDF simply falls back to a date line.
+const generateQrCodeDataUrl = async (text) => {
+  try {
+    return await QRCode.toDataURL(text, {
+      errorCorrectionLevel: "M",
+      margin: 1,
+      width: 240,
+      color: { dark: "#111827", light: "#ffffff" },
+    });
+  } catch (e) {
+    console.warn("Could not generate QR code:", e);
+    return null;
+  }
+};
 
 export default function ConsultationDetail() {
   const { id } = useParams();
@@ -162,6 +313,33 @@ export default function ConsultationDetail() {
   const [activeTab, setActiveTab] = useState("clinical");
   const tabsRef = useRef(null);
   const [tabFade, setTabFade] = useState({ left: false, right: false });
+
+  // ---- full-edit state (diagnoses / prescriptions / procedures / orders) ----
+  const [busy, setBusy] = useState(false);
+  const [confirmItem, setConfirmItem] = useState(null); // { title, message, onConfirm }
+
+  // Patient billing (sidebar card + printed PDF)
+  const [patientId, setPatientId] = useState(null);
+  const [billing, setBilling] = useState([]);
+  const [billingScope, setBillingScope] = useState("all"); // "all" | "visit"
+
+  const [showDxModal, setShowDxModal] = useState(false);
+  const [selectedDx, setSelectedDx] = useState(null);
+  const [dxKey, setDxKey] = useState(0);
+
+  const [rxModal, setRxModal] = useState({ open: false, prescription: null });
+
+  const [procModal, setProcModal] = useState({ open: false, procedure: null });
+  const [procForm, setProcForm] = useState({ description: "", amount: "" });
+
+  const [showLabModal, setShowLabModal] = useState(false);
+  const [labTest, setLabTest] = useState("");
+  const [labKey, setLabKey] = useState(0);
+
+  const [showRadModal, setShowRadModal] = useState(false);
+  const [radTest, setRadTest] = useState("");
+  const [radiologyTests, setRadiologyTests] = useState([]);
+  const [catalogsLoading, setCatalogsLoading] = useState(false);
 
   const updateTabFade = () => {
     const el = tabsRef.current;
@@ -182,12 +360,53 @@ export default function ConsultationDetail() {
     loadConsultation();
   }, [id]);
 
+  // Radiology catalog is only needed once the doctor is editing
+  useEffect(() => {
+    if (!isEditing || radiologyTests.length > 0) return;
+    const load = async () => {
+      setCatalogsLoading(true);
+      try {
+        const resp = await getRadiologyTestCatalog();
+        setRadiologyTests(resp?.results || resp || []);
+      } catch (err) {
+        toast.error(err.message || "Failed to load radiology tests");
+      } finally {
+        setCatalogsLoading(false);
+      }
+    };
+    load();
+  }, [isEditing]);
+
+  // Loads every charge on the patient's account. Has its own try/catch so a
+  // billing failure never kicks the doctor out of the consultation.
+  const loadBilling = async (pid) => {
+    try {
+      const data = await getPatientBilling(pid);
+      setBilling(data.invoices || []);
+    } catch (err) {
+      toast.error(err.message || "Failed to load billing");
+    }
+  };
+
+  // The consultation only knows its visit id, so look the visit up to get the
+  // patient, then load that patient's billing.
+  const initBilling = async (cons) => {
+    try {
+      const visit = await getVisit(cons.visit);
+      setPatientId(visit.patient);
+      await loadBilling(visit.patient);
+    } catch (err) {
+      toast.error(err.message || "Failed to load billing");
+    }
+  };
+
   const loadConsultation = async () => {
     setLoading(true);
     try {
       const data = await getConsultation(id);
       setConsultation(data);
       setForm(fieldsFrom(data));
+      initBilling(data);
     } catch (err) {
       toast.error(err.message || "Failed to load consultation");
       navigate("/doctor/consultations");
@@ -195,6 +414,38 @@ export default function ConsultationDetail() {
       setLoading(false);
     }
   };
+
+  // Re-fetches the consultation WITHOUT touching the notes form or showing the
+  // full-page spinner, so unsaved note edits are never lost when the doctor
+  // adds / removes a diagnosis, prescription, procedure or order.
+  const refresh = async () => {
+    try {
+      const data = await getConsultation(id);
+      setConsultation(data);
+      // Procedures / lab / radiology changes create or cancel invoices
+      if (patientId) loadBilling(patientId);
+    } catch (err) {
+      toast.error(err.message || "Failed to refresh consultation");
+    }
+  };
+
+  // Runs one API action, toasts the result, then refreshes the lists.
+  const run = async (fn, okMessage) => {
+    setBusy(true);
+    try {
+      await fn();
+      if (okMessage) toast.success(okMessage);
+      await refresh();
+      return true;
+    } catch (err) {
+      toast.error(err.message || "Action failed");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const askConfirm = (title, message, onConfirm) => setConfirmItem({ title, message, onConfirm });
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -214,9 +465,9 @@ export default function ConsultationDetail() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const updated = await saveConsultation(id, form);
-      setConsultation(updated);
-      setForm(fieldsFrom(updated));
+      await saveConsultation(id, form);
+      await refresh();
+      setForm(form);
       setEditMode(false);
       toast.success("Consultation updated successfully");
     } catch (err) {
@@ -244,11 +495,154 @@ export default function ConsultationDetail() {
     }
   };
 
+  // ---------------------------------------------------------------------
+  // Diagnoses
+  // ---------------------------------------------------------------------
+  const closeDxModal = () => {
+    setShowDxModal(false);
+    setSelectedDx(null);
+    setDxKey((k) => k + 1);
+  };
+
+  const handleAddDiagnosis = async () => {
+    if (!selectedDx) return;
+    const ok = await run(
+      () =>
+        addDiagnosis(id, {
+          icd10_code: selectedDx.code,
+          is_primary: (consultation.diagnoses?.length || 0) === 0,
+        }),
+      "Diagnosis added"
+    );
+    if (ok) closeDxModal();
+  };
+
+  const handleRemoveDiagnosis = (d) =>
+    askConfirm("Remove diagnosis", `Remove ${d.code} - ${d.description} from this consultation?`, () =>
+      run(() => removeConsultationDiagnosis(id, d.id), "Diagnosis removed")
+    );
+
+  const handleSetPrimary = (d) => run(() => setPrimaryDiagnosis(id, d.id), "Primary diagnosis updated");
+
+  // ---------------------------------------------------------------------
+  // Prescriptions (create / edit is handled by the shared PrescriptionModal)
+  // ---------------------------------------------------------------------
+  const handleDeletePrescription = (rx) =>
+    askConfirm("Delete prescription", `Delete the prescription for ${rx.medicine_name}?`, () =>
+      run(() => deletePrescription(rx.id), "Prescription deleted")
+    );
+
+  // ---------------------------------------------------------------------
+  // Procedures
+  // ---------------------------------------------------------------------
+  const openProcModal = (procedure = null) => {
+    setProcForm(
+      procedure
+        ? { description: procedure.description, amount: String(procedure.amount) }
+        : { description: "", amount: "" }
+    );
+    setProcModal({ open: true, procedure });
+  };
+
+  const closeProcModal = () => {
+    setProcModal({ open: false, procedure: null });
+    setProcForm({ description: "", amount: "" });
+  };
+
+  const handleSaveProcedure = async () => {
+    if (!procForm.description.trim() || !procForm.amount) {
+      toast.error("Please fill in all required fields");
+      return;
+    }
+    const payload = { description: procForm.description.trim(), amount: parseFloat(procForm.amount) };
+    const editing = procModal.procedure;
+    const ok = await run(
+      () => (editing ? updateConsultationProcedure(id, editing.id, payload) : addConsultationProcedure(id, payload)),
+      editing ? "Procedure updated" : "Procedure added and billed"
+    );
+    if (ok) closeProcModal();
+  };
+
+  const handleDeleteProcedure = (p) =>
+    askConfirm(
+      "Delete procedure",
+      `Delete "${p.description}"? Its invoice will be cancelled (not possible if the patient has already paid towards it).`,
+      () => run(() => deleteConsultationProcedure(id, p.id), "Procedure deleted")
+    );
+
+  // ---------------------------------------------------------------------
+  // Lab & radiology orders
+  // ---------------------------------------------------------------------
+  const closeLabModal = () => {
+    setShowLabModal(false);
+    setLabTest("");
+    setLabKey((k) => k + 1);
+  };
+
+  const handleAddLab = async () => {
+    if (!labTest) {
+      toast.error("Please select a test");
+      return;
+    }
+    const ok = await run(() => createLabOrder({ consultation: id, test: labTest }), "Lab order created");
+    if (ok) closeLabModal();
+  };
+
+  const handleDeleteLab = (o) =>
+    askConfirm(
+      "Remove lab order",
+      `Remove the lab order "${o.test_name}"? Its invoice will be cancelled (not possible if already paid or resulted).`,
+      () => run(() => deleteLabOrder(o.id), "Lab order removed")
+    );
+
+  const closeRadModal = () => {
+    setShowRadModal(false);
+    setRadTest("");
+  };
+
+  const handleAddRadiology = async () => {
+    if (!radTest) {
+      toast.error("Please select a test");
+      return;
+    }
+    const ok = await run(() => createRadiologyOrder({ consultation: id, test: radTest }), "Radiology order created");
+    if (ok) closeRadModal();
+  };
+
+  const handleDeleteRadiology = (o) =>
+    askConfirm(
+      "Remove radiology order",
+      `Remove the radiology order "${o.test_name}"? Its invoice will be cancelled (not possible if already paid or reported).`,
+      () => run(() => deleteRadiologyOrder(o.id), "Radiology order removed")
+    );
+
+  // ---------------------------------------------------------------------
+  // PDF
+  // ---------------------------------------------------------------------
   const handleDownloadPdf = async () => {
     if (!consultation) return;
     setDownloading(true);
     try {
-      const logo = await loadLogoDataUrl();
+      const [logoLeft, logoRight] = await Promise.all([
+        loadLogoDataUrl(PDF_LOGOS.left),
+        loadLogoDataUrl(PDF_LOGOS.right),
+      ]);
+
+      const refCode = consultation.id ? String(consultation.id).slice(0, 8).toUpperCase() : "N/A";
+      const signedAt = consultation.completed_at || new Date().toISOString();
+
+      // What the QR code contains. Swap this for a verification URL if you add
+      // a public verify page, e.g. `${window.location.origin}/verify/consultation/${consultation.id}`
+      const qrPayload = [
+        "CONSULTATION",
+        `REF:${refCode}`,
+        `ID:${consultation.id || "N/A"}`,
+        `PATIENT:${consultation.patient_name || "N/A"}`,
+        `DOCTOR:${consultation.doctor_name || "N/A"}`,
+        `DATE:${formatDate(signedAt)}`,
+        `CLINIC:${CLINIC.footerName}`,
+      ].join("|");
+      const qrDataUrl = await generateQrCodeDataUrl(qrPayload);
 
       const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
       const pageWidth = doc.internal.pageSize.getWidth(); // 210
@@ -267,35 +661,63 @@ export default function ConsultationDetail() {
         }
       };
 
-      // ---- Header: logo (left), clinic details (centre), generated date (right) ----
-      if (logo?.dataUrl) {
-        const maxH = 21;
-        const maxW = 34;
-        let h = maxH;
+      // ---- Header: logo at the far LEFT, logo at the far RIGHT,
+      //      clinic details centred between them ----
+      const LOGO_TOP = 9;
+      const LOGO_MAX_H = 21;
+      const LOGO_MAX_W = 34;
+
+      const drawLogo = (logo, side) => {
+        if (!logo?.dataUrl) return;
+        let h = LOGO_MAX_H;
         let w = h * logo.ratio;
-        if (w > maxW) {
-          w = maxW;
+        if (w > LOGO_MAX_W) {
+          w = LOGO_MAX_W;
           h = w / logo.ratio;
         }
-        doc.addImage(logo.dataUrl, "PNG", M, 9, w, h);
-      }
+        const x = side === "left" ? M : pageWidth - M - w;
+        const yPos = LOGO_TOP + (LOGO_MAX_H - h) / 2; // vertically centre each logo
+        doc.addImage(logo.dataUrl, "PNG", x, yPos, w, h);
+      };
+
+      drawLogo(logoLeft, "left");
+      drawLogo(logoRight, "right");
 
       doc.setFont("helvetica", "bold");
       doc.setFontSize(18);
       doc.setTextColor(...PDF_NAVY);
-      doc.text(CLINIC.name, pageWidth / 2, 17, { align: "center" });
+      doc.text(CLINIC.name, pageWidth / 2, 16, { align: "center" });
 
+      if (CLINIC.subtitle) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(9.5);
+        doc.setTextColor(...PDF_NAVY);
+        doc.text(CLINIC.subtitle, pageWidth / 2, 21.5, { align: "center" });
+      }
+
+      // Address and contact on separate lines so they never run under the logos
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(...PDF_BLACK);
-      doc.text(`${CLINIC.addressLine1}   |   ${CLINIC.addressLine2}`, pageWidth / 2, 23, { align: "center" });
+      doc.text(CLINIC.addressLine1, pageWidth / 2, 26, { align: "center" });
+      doc.text(CLINIC.addressLine2, pageWidth / 2, 29.5, { align: "center" });
 
       if (CLINIC.motto) {
         doc.setFont("helvetica", "italic");
         doc.setFontSize(7.5);
         doc.setTextColor(110, 110, 110);
-        doc.text(CLINIC.motto, pageWidth / 2, 27.5, { align: "center" });
+        doc.text(CLINIC.motto, pageWidth / 2, 33, { align: "center" });
       }
+
+      doc.setDrawColor(...PDF_NAVY);
+      doc.setLineWidth(0.6);
+      doc.line(M, 35.5, pageWidth - M, 35.5);
+
+      // ---- Title (generated date sits on the right of the title row) ----
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10.5);
+      doc.setTextColor(...PDF_NAVY);
+      doc.text("CONSULTATION REPORT", pageWidth / 2, 42, { align: "center" });
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7);
@@ -303,19 +725,9 @@ export default function ConsultationDetail() {
       doc.text(
         `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
         pageWidth - M,
-        12,
+        42,
         { align: "right" }
       );
-
-      doc.setDrawColor(...PDF_NAVY);
-      doc.setLineWidth(0.6);
-      doc.line(M, 34, pageWidth - M, 34);
-
-      // ---- Title ----
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10.5);
-      doc.setTextColor(...PDF_NAVY);
-      doc.text("CONSULTATION REPORT", pageWidth / 2, 41, { align: "center" });
 
       // ---- Patient summary: bordered table with grey label cells ----
       const labelW = 32;
@@ -472,8 +884,104 @@ export default function ConsultationDetail() {
         );
       }
 
+      // ---- Billing for this visit ----
+      // Re-fetch so the PDF shows the latest charges; fall back to the loaded state.
+      let invoices = billing;
+      try {
+        if (patientId) {
+          const fresh = await getPatientBilling(patientId);
+          invoices = fresh.invoices || billing;
+        }
+      } catch (e) {
+        console.warn("Could not refresh billing for PDF:", e);
+      }
+      const visitInvoices = invoices.filter((b) => String(b.visit) === String(consultation.visit));
+      // Only medicines that no invoice covers yet (prevents counting a medicine twice)
+      const unbilledRx = getUnbilledRx(consultation.prescriptions, invoices, consultation.visit);
+
+      if (visitInvoices.length || unbilledRx.length) {
+        const unbilledTotal = unbilledRx.reduce((s, rx) => s + Number(rx.total_amount || 0), 0);
+        const billedTotal = visitInvoices.reduce((s, b) => s + Number(b.amount || 0), 0);
+        const paidTotal = visitInvoices.reduce((s, b) => s + Number(b.amount_paid || 0), 0);
+        const grandTotal = billedTotal + unbilledTotal;
+        const outstanding = grandTotal - paidTotal;
+
+        const billingBody = [
+          ...visitInvoices.map((b) => [
+            b.invoice_number || "—",
+            b.source_type_display || humanize(b.source_type),
+            b.description || "—",
+            formatCurrency(b.amount),
+            formatCurrency(b.amount_paid || 0),
+            humanize(b.status),
+          ]),
+          ...unbilledRx.map((rx) => [
+            "—",
+            "Medicine",
+            `${rx.medicine_name} - ${rx.dosage} (Qty ${rx.quantity})`,
+            formatCurrency(rx.total_amount),
+            formatCurrency(0),
+            "Not yet billed",
+          ]),
+        ];
+
+        ensureSpace(30);
+        sectionHeading("Billing");
+        y += 4;
+        autoTable(doc, {
+          startY: y,
+          margin: { top: 14, left: M, right: M, bottom: 22 },
+          head: [["Invoice", "Type", "Description", "Amount", "Paid", "Status"]],
+          body: billingBody,
+          foot: [
+            [
+              { content: "Total", colSpan: 3, styles: { halign: "right" } },
+              formatCurrency(grandTotal),
+              formatCurrency(paidTotal),
+              "",
+            ],
+            [
+              { content: "Outstanding balance", colSpan: 3, styles: { halign: "right" } },
+              { content: formatCurrency(outstanding), colSpan: 3 },
+            ],
+          ],
+          showFoot: "lastPage",
+          theme: "grid",
+          styles: {
+            font: "helvetica",
+            fontSize: 8,
+            cellPadding: 1.8,
+            lineColor: [191, 191, 191],
+            lineWidth: 0.2,
+            textColor: PDF_BLACK,
+            overflow: "linebreak",
+          },
+          headStyles: { fillColor: PDF_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: PDF_NAVY },
+          footStyles: { fillColor: PDF_GREY, textColor: PDF_BLACK, fontStyle: "bold", lineColor: PDF_BORDER },
+          alternateRowStyles: { fillColor: [250, 250, 250] },
+          columnStyles: {
+            3: { halign: "right" },
+            4: { halign: "right" },
+          },
+        });
+        y = doc.lastAutoTable.finalY + 4;
+
+        if (unbilledTotal > 0) {
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(7);
+          doc.setTextColor(110, 110, 110);
+          doc.text(
+            "Medicines marked 'Not yet billed' are estimates (unit price x quantity); pharmacy bills them when dispensed.",
+            M,
+            y
+          );
+          y += 6;
+        }
+        y += 4;
+      }
+
       // ---- Doctor's signature, official stamp and date signed ----
-      ensureSpace(52);
+      ensureSpace(58);
       y += 2;
       sectionHeading("Doctor Signature & Authorization");
       y += 8;
@@ -528,16 +1036,32 @@ export default function ConsultationDetail() {
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9);
       doc.setTextColor(...PDF_BLACK);
-      doc.text(formatDate(consultation.completed_at || new Date().toISOString()), col3X, y + 6);
+      doc.text(formatDate(signedAt), col3X, y + 6);
 
-      doc.setDrawColor(...PDF_BLACK);
-      doc.setLineWidth(0.25);
-      doc.line(col3X, y + 24, col3X + colW, y + 24);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
-      doc.text("Date", col3X, y + 28);
+      if (qrDataUrl) {
+        // Verification QR code
+        const qrSize = 24;
+        doc.addImage(qrDataUrl, "PNG", col3X, y + 9, qrSize, qrSize);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(6.5);
+        doc.setTextColor(...PDF_BLACK);
+        doc.text("SCAN TO VERIFY", col3X + qrSize + 3, y + 18);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(6.5);
+        doc.setTextColor(100, 100, 100);
+        doc.text(`Ref: ${refCode}`, col3X + qrSize + 3, y + 22);
+      } else {
+        // QR generation failed: fall back to a plain date line
+        doc.setDrawColor(...PDF_BLACK);
+        doc.setLineWidth(0.25);
+        doc.line(col3X, y + 24, col3X + colW, y + 24);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7.5);
+        doc.setTextColor(...PDF_BLACK);
+        doc.text("Date", col3X, y + 28);
+      }
 
-      y += 34;
+      y += 38;
 
       // ---- FOOTER on every page ----
       const totalPdfPages = doc.internal.getNumberOfPages();
@@ -596,6 +1120,33 @@ export default function ConsultationDetail() {
     { id: "orders", label: "Orders", icon: "bi-list-ul" },
   ];
 
+  // ---- Billing figures (same maths as the Consultation page) ----
+  const visitId = consultation.visit;
+
+  // Medicines prescribed but NOT yet covered by any invoice (pharmacy hasn't
+  // dispensed / billed them). Medicines marked "not in stock" are never billed,
+  // so they are left out. A medicine that already has an invoice is excluded
+  // here, so it is never counted twice (once as an invoice, once as pending).
+  const pendingRx = getUnbilledRx(consultation.prescriptions, billing, visitId);
+  const pendingRxTotal = pendingRx.reduce((sum, rx) => sum + Number(rx.total_amount || 0), 0);
+
+  // Respects the All / This visit toggle
+  const shownBills =
+    billingScope === "visit"
+      ? billing.filter((b) => String(b.visit) === String(visitId))
+      : billing;
+  const billedTotal = shownBills.reduce((s, b) => s + Number(b.amount || 0), 0);
+  const billPaid = shownBills.reduce((s, b) => s + Number(b.amount_paid || 0), 0);
+  // Grand total includes medicines not yet billed
+  const billTotal = billedTotal + pendingRxTotal;
+  const billOutstanding = billTotal - billPaid;
+
+  const AddButton = ({ onClick, children }) => (
+    <button type="button" className="btn btn-primary btn-sm" onClick={onClick} disabled={busy}>
+      <i className="bi bi-plus-lg me-1"></i> {children}
+    </button>
+  );
+
   return (
     <div className="cd-page">
       <style>{LAYOUT_CSS}</style>
@@ -645,7 +1196,7 @@ export default function ConsultationDetail() {
               <button type="button" className="btn btn-secondary" onClick={handleCancelEdit} disabled={saving}>
                 Cancel
               </button>
-              <button type="button" className="btn btn-success" onClick={handleSave} disabled={saving}>
+              <button type="button" className="btn btn-success" onClick={handleSave} disabled={saving || busy}>
                 {saving ? (
                   <span className="spinner-border spinner-border-sm" />
                 ) : (
@@ -716,10 +1267,137 @@ export default function ConsultationDetail() {
               </div>
             </div>
           </div>
+
+          {/* Patient billing — every charge on the account, with paid status,
+              plus medicines that are prescribed but not yet billed */}
+          <div className="card">
+            <div className="card-header">
+              <h5 className="card-title">
+                <i className="bi bi-receipt me-1"></i> Billing
+              </h5>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  className={`btn btn-sm ${billingScope === "all" ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setBillingScope("all")}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${billingScope === "visit" ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setBillingScope("visit")}
+                >
+                  This visit
+                </button>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="ed-row">
+                <span className="ed-row__label">Total billed</span>
+                <span className="ed-row__value">{formatCurrency(billedTotal)}</span>
+              </div>
+              {pendingRxTotal > 0 && (
+                <div className="ed-row">
+                  <span className="ed-row__label">Medicines (not yet billed)</span>
+                  <span className="ed-row__value">{formatCurrency(pendingRxTotal)}</span>
+                </div>
+              )}
+              {pendingRxTotal > 0 && (
+                <div className="ed-row">
+                  <span className="ed-row__label">Total (incl. medicines)</span>
+                  <span className="ed-row__value">{formatCurrency(billTotal)}</span>
+                </div>
+              )}
+              <div className="ed-row">
+                <span className="ed-row__label">Paid</span>
+                <span className="ed-row__value">{formatCurrency(billPaid)}</span>
+              </div>
+              <div className="ed-row">
+                <span className="ed-row__label">Outstanding</span>
+                <span className={`ed-row__value ${billOutstanding > 0 ? "text-danger" : "text-success"}`}>
+                  {formatCurrency(billOutstanding)}
+                </span>
+              </div>
+
+              {shownBills.length === 0 && pendingRx.length === 0 ? (
+                <div className="text-sm text-muted" style={{ marginTop: "var(--space-3)" }}>
+                  No charges recorded{billingScope === "visit" ? " for this visit" : ""} yet.
+                </div>
+              ) : (
+                <div className="ed-scroll" style={{ marginTop: "var(--space-3)" }}>
+                  {/* Medicines prescribed but not yet billed by pharmacy */}
+                  {pendingRx.map((rx) => (
+                    <div key={`rx-${rx.id}`} className="ed-bill">
+                      <div className="ed-bill__top">
+                        <span>
+                          <span className="tag">Medicine</span>{" "}
+                          <span className="badge badge-primary">This visit</span>
+                        </span>
+                        <span className="badge badge-warning">Not yet billed</span>
+                      </div>
+                      <div className="ed-bill__top" style={{ marginTop: 4 }}>
+                        <span>{rx.medicine_name}</span>
+                        <strong>{formatCurrency(rx.total_amount)}</strong>
+                      </div>
+                      <div className="ed-bill__sub">
+                        {rx.dosage}
+                        {rx.frequency ? ` · ${rx.frequency}` : ""}
+                        {` · Qty ${rx.quantity} × ${formatCurrency(rx.unit_price)}`}
+                      </div>
+                    </div>
+                  ))}
+
+                  {shownBills.map((b) => (
+                    <div key={b.id} className="ed-bill">
+                      <div className="ed-bill__top">
+                        <span>
+                          <span className="tag">{b.source_type_display || b.source_type}</span>{" "}
+                          {String(b.visit) === String(visitId) && (
+                            <span className="badge badge-primary">This visit</span>
+                          )}
+                        </span>
+                        <StatusBadge status={b.status} />
+                      </div>
+                      <div className="ed-bill__top" style={{ marginTop: 4 }}>
+                        <span className="cell-mono">{b.invoice_number}</span>
+                        <strong>{formatCurrency(b.amount)}</strong>
+                      </div>
+                      {b.description && <div className="ed-bill__sub">{b.description}</div>}
+                      <div className="ed-bill__sub">
+                        {formatDate(b.created_at)}
+                        {Number(b.balance) > 0 && Number(b.amount_paid) > 0
+                          ? ` · Paid ${formatCurrency(b.amount_paid)} · Balance ${formatCurrency(b.balance)}`
+                          : Number(b.balance) > 0
+                          ? ` · Balance ${formatCurrency(b.balance)}`
+                          : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {pendingRxTotal > 0 && (
+                <div className="text-xs text-muted" style={{ marginTop: "var(--space-2)" }}>
+                  Medicines are billed by pharmacy when dispensed. Amounts shown are estimates
+                  (unit price × quantity).
+                </div>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Main Content */}
         <div className="cd-main">
+          {isEditing && (
+            <div className="cd-edit-banner">
+              <i className="bi bi-info-circle me-1"></i>
+              <strong>Editing the whole consultation.</strong> You can change the clinical notes and add, change or
+              remove diagnoses, prescriptions, procedures and lab / radiology orders. Notes are saved when you click{" "}
+              <strong>Save Changes</strong>; everything else is saved straight away.
+            </div>
+          )}
+
           {/* Tabs */}
           <div
             ref={tabsRef}
@@ -782,7 +1460,10 @@ export default function ConsultationDetail() {
             <div className="card cd-card">
               <div className="card-header">
                 <h5 className="card-title">Diagnoses</h5>
-                <span className="badge badge-primary">{consultation.diagnoses?.length || 0}</span>
+                <div className="flex items-center gap-2">
+                  <span className="badge badge-primary">{consultation.diagnoses?.length || 0}</span>
+                  {isEditing && <AddButton onClick={() => setShowDxModal(true)}>Add Diagnosis</AddButton>}
+                </div>
               </div>
               <div className="card-body cd-body">
                 {consultation.diagnoses?.length ? (
@@ -792,6 +1473,30 @@ export default function ConsultationDetail() {
                         <span className="diagnosis-chip__code">{d.code}</span>
                         <span>{d.description}</span>
                         {d.is_primary && <span className="badge badge-primary">Primary</span>}
+                        {isEditing && (
+                          <>
+                            {!d.is_primary && (
+                              <button
+                                type="button"
+                                className="cd-chip-btn"
+                                title="Make primary diagnosis"
+                                onClick={() => handleSetPrimary(d)}
+                                disabled={busy}
+                              >
+                                <i className="bi bi-star"></i>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="cd-chip-btn"
+                              title="Remove diagnosis"
+                              onClick={() => handleRemoveDiagnosis(d)}
+                              disabled={busy}
+                            >
+                              <i className="bi bi-x-lg"></i>
+                            </button>
+                          </>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -801,7 +1506,9 @@ export default function ConsultationDetail() {
                       <i className="bi bi-clipboard-check"></i>
                     </div>
                     <h3 className="empty-state__title">No diagnoses recorded</h3>
-                    <p className="empty-state__desc">Diagnoses will appear here once added.</p>
+                    <p className="empty-state__desc">
+                      {isEditing ? "Use Add Diagnosis to record one." : "Diagnoses will appear here once added."}
+                    </p>
                   </div>
                 )}
               </div>
@@ -813,7 +1520,12 @@ export default function ConsultationDetail() {
             <div className="card cd-card">
               <div className="card-header">
                 <h5 className="card-title">Prescriptions</h5>
-                <span className="badge badge-primary">{consultation.prescriptions?.length || 0}</span>
+                <div className="flex items-center gap-2">
+                  <span className="badge badge-primary">{consultation.prescriptions?.length || 0}</span>
+                  {isEditing && (
+                    <AddButton onClick={() => setRxModal({ open: true, prescription: null })}>Prescribe</AddButton>
+                  )}
+                </div>
               </div>
               <div className="card-body p-0 cd-body cd-body--table">
                 {consultation.prescriptions?.length ? (
@@ -827,6 +1539,7 @@ export default function ConsultationDetail() {
                           <th>Duration</th>
                           <th>Qty</th>
                           <th>Status</th>
+                          {isEditing && <th className="cell-actions"></th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -840,6 +1553,38 @@ export default function ConsultationDetail() {
                             <td>
                               <StatusBadge status={rx.is_dispensed ? "DISPENSED" : "PENDING"} />
                             </td>
+                            {isEditing && (
+                              <td className="cell-actions">
+                                <div className="flex gap-1 justify-end">
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setRxModal({ open: true, prescription: rx })}
+                                    disabled={rx.is_locked || busy}
+                                    title={
+                                      rx.is_locked
+                                        ? "Pharmacy has already processed this prescription"
+                                        : "Edit prescription"
+                                    }
+                                  >
+                                    <i className="bi bi-pencil"></i>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => handleDeletePrescription(rx)}
+                                    disabled={rx.is_locked || busy}
+                                    title={
+                                      rx.is_locked
+                                        ? "Pharmacy has already processed this prescription"
+                                        : "Delete prescription"
+                                    }
+                                  >
+                                    <i className="bi bi-trash"></i>
+                                  </button>
+                                </div>
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -851,7 +1596,9 @@ export default function ConsultationDetail() {
                       <i className="bi bi-capsule"></i>
                     </div>
                     <h3 className="empty-state__title">No prescriptions</h3>
-                    <p className="empty-state__desc">Prescriptions will appear here once added.</p>
+                    <p className="empty-state__desc">
+                      {isEditing ? "Use Prescribe to add one." : "Prescriptions will appear here once added."}
+                    </p>
                   </div>
                 )}
               </div>
@@ -863,7 +1610,10 @@ export default function ConsultationDetail() {
             <div className="card cd-card">
               <div className="card-header">
                 <h5 className="card-title">Procedures Performed</h5>
-                <span className="badge badge-primary">{consultation.procedures?.length || 0}</span>
+                <div className="flex items-center gap-2">
+                  <span className="badge badge-primary">{consultation.procedures?.length || 0}</span>
+                  {isEditing && <AddButton onClick={() => openProcModal()}>Add Procedure</AddButton>}
+                </div>
               </div>
               <div className="card-body p-0 cd-body cd-body--table">
                 {consultation.procedures?.length ? (
@@ -875,6 +1625,7 @@ export default function ConsultationDetail() {
                           <th>Amount</th>
                           <th>Performed By</th>
                           <th>Time</th>
+                          {isEditing && <th className="cell-actions"></th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -884,6 +1635,30 @@ export default function ConsultationDetail() {
                             <td>KES {p.amount}</td>
                             <td>{p.performed_by_name || "—"}</td>
                             <td>{p.performed_at ? formatDateTime(p.performed_at) : "—"}</td>
+                            {isEditing && (
+                              <td className="cell-actions">
+                                <div className="flex gap-1 justify-end">
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openProcModal(p)}
+                                    disabled={busy}
+                                    title="Edit procedure"
+                                  >
+                                    <i className="bi bi-pencil"></i>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => handleDeleteProcedure(p)}
+                                    disabled={busy}
+                                    title="Delete procedure"
+                                  >
+                                    <i className="bi bi-trash"></i>
+                                  </button>
+                                </div>
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -908,7 +1683,10 @@ export default function ConsultationDetail() {
               <div className="card">
                 <div className="card-header">
                   <h6 className="mb-0">Lab Orders</h6>
-                  <span className="badge badge-primary">{consultation.lab_orders?.length || 0}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="badge badge-primary">{consultation.lab_orders?.length || 0}</span>
+                    {isEditing && <AddButton onClick={() => setShowLabModal(true)}>Order Lab</AddButton>}
+                  </div>
                 </div>
                 <div className="card-body p-0 cd-body cd-body--table">
                   {consultation.lab_orders?.length ? (
@@ -918,6 +1696,7 @@ export default function ConsultationDetail() {
                           <tr>
                             <th>Test</th>
                             <th>Status</th>
+                            {isEditing && <th className="cell-actions"></th>}
                           </tr>
                         </thead>
                         <tbody>
@@ -927,6 +1706,19 @@ export default function ConsultationDetail() {
                               <td>
                                 <StatusBadge status={o.status} />
                               </td>
+                              {isEditing && (
+                                <td className="cell-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => handleDeleteLab(o)}
+                                    disabled={busy || !!o.result}
+                                    title={o.result ? "Already resulted — cannot be removed" : "Remove lab order"}
+                                  >
+                                    <i className="bi bi-trash"></i>
+                                  </button>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -947,7 +1739,10 @@ export default function ConsultationDetail() {
               <div className="card">
                 <div className="card-header">
                   <h6 className="mb-0">Radiology Orders</h6>
-                  <span className="badge badge-primary">{consultation.radiology_orders?.length || 0}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="badge badge-primary">{consultation.radiology_orders?.length || 0}</span>
+                    {isEditing && <AddButton onClick={() => setShowRadModal(true)}>Order Radiology</AddButton>}
+                  </div>
                 </div>
                 <div className="card-body p-0 cd-body cd-body--table">
                   {consultation.radiology_orders?.length ? (
@@ -957,6 +1752,7 @@ export default function ConsultationDetail() {
                           <tr>
                             <th>Test</th>
                             <th>Status</th>
+                            {isEditing && <th className="cell-actions"></th>}
                           </tr>
                         </thead>
                         <tbody>
@@ -966,6 +1762,19 @@ export default function ConsultationDetail() {
                               <td>
                                 <StatusBadge status={o.status} />
                               </td>
+                              {isEditing && (
+                                <td className="cell-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => handleDeleteRadiology(o)}
+                                    disabled={busy || !!o.result}
+                                    title={o.result ? "Already reported — cannot be removed" : "Remove radiology order"}
+                                  >
+                                    <i className="bi bi-trash"></i>
+                                  </button>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -986,6 +1795,205 @@ export default function ConsultationDetail() {
           )}
         </div>
       </div>
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Modals (only reachable in edit mode)                                */}
+      {/* ------------------------------------------------------------------ */}
+
+      {/* Add diagnosis */}
+      <Modal
+        show={showDxModal}
+        onClose={closeDxModal}
+        title="Add Diagnosis"
+        size="lg"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeDxModal}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleAddDiagnosis}
+              disabled={!selectedDx || busy}
+            >
+              {busy ? <span className="spinner-border spinner-border-sm" /> : "Add Diagnosis"}
+            </button>
+          </>
+        }
+      >
+        <div style={{ minHeight: 420 }}>
+          <DiagnosisSearch
+            key={dxKey}
+            required
+            id="detail_diagnosis_search"
+            label="ICD-10 Diagnosis"
+            excludeCodes={consultation.diagnoses?.map((d) => d.code)}
+            onSelect={setSelectedDx}
+            onClear={() => setSelectedDx(null)}
+          />
+        </div>
+      </Modal>
+
+      {/* Create / edit prescription — shared component */}
+      <PrescriptionModal
+        show={rxModal.open}
+        consultationId={consultation.id}
+        prescription={rxModal.prescription}
+        onClose={() => setRxModal({ open: false, prescription: null })}
+        onSaved={refresh}
+      />
+
+      {/* Add / edit procedure */}
+      <Modal
+        show={procModal.open}
+        onClose={closeProcModal}
+        title={procModal.procedure ? "Edit Procedure" : "Add & Bill Procedure"}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeProcModal}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleSaveProcedure}
+              disabled={busy || !procForm.description || !procForm.amount}
+            >
+              {busy ? (
+                <span className="spinner-border spinner-border-sm" />
+              ) : procModal.procedure ? (
+                "Save Procedure"
+              ) : (
+                "Add & Bill Procedure"
+              )}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <label className="field-label" htmlFor="detail_proc_description">
+            Description <span className="required">*</span>
+          </label>
+          <input
+            id="detail_proc_description"
+            type="text"
+            className="input"
+            placeholder="e.g., Wound suturing, ECG, Nebulization"
+            value={procForm.description}
+            onChange={(e) => setProcForm((prev) => ({ ...prev, description: e.target.value }))}
+          />
+        </div>
+        <div className="field mb-0">
+          <label className="field-label" htmlFor="detail_proc_amount">
+            Amount (KES) <span className="required">*</span>
+          </label>
+          <input
+            id="detail_proc_amount"
+            type="number"
+            className="input"
+            placeholder="e.g., 1500"
+            value={procForm.amount}
+            onChange={(e) => setProcForm((prev) => ({ ...prev, amount: e.target.value }))}
+          />
+          {procModal.procedure && (
+            <span className="field-hint">
+              Changing the amount updates the procedure's invoice. It can't go below what the patient has already paid.
+            </span>
+          )}
+        </div>
+      </Modal>
+
+      {/* Order lab test */}
+      <Modal
+        show={showLabModal}
+        onClose={closeLabModal}
+        size="lg"
+        title="Order Lab Test"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeLabModal}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleAddLab}
+              disabled={busy || !labTest}
+            >
+              {busy ? <span className="spinner-border spinner-border-sm" /> : "Order Lab Test"}
+            </button>
+          </>
+        }
+      >
+        <div style={{ minHeight: 420 }}>
+          <LabTestSearch
+            key={labKey}
+            required
+            id="detail_lab_test_search"
+            label="Lab Test"
+            onSelect={(t) => setLabTest(t.id)}
+            onClear={() => setLabTest("")}
+          />
+        </div>
+      </Modal>
+
+      {/* Order radiology test */}
+      <Modal
+        show={showRadModal}
+        onClose={closeRadModal}
+        title="Order Radiology Test"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeRadModal}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleAddRadiology}
+              disabled={busy || !radTest}
+            >
+              {busy ? <span className="spinner-border spinner-border-sm" /> : "Order Radiology"}
+            </button>
+          </>
+        }
+      >
+        <div className="field mb-0">
+          <label className="field-label" htmlFor="detail_radiology_test">
+            Select Radiology Test
+          </label>
+          <select
+            id="detail_radiology_test"
+            className="select"
+            value={radTest}
+            onChange={(e) => setRadTest(e.target.value)}
+            disabled={catalogsLoading}
+          >
+            <option value="">{catalogsLoading ? "Loading tests..." : "Choose a test..."}</option>
+            {radiologyTests.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+                {t.price != null ? ` — KES ${t.price}` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+      </Modal>
+
+      {/* Generic confirm for removing diagnoses / prescriptions / procedures / orders */}
+      <ConfirmDialog
+        show={!!confirmItem}
+        onClose={() => setConfirmItem(null)}
+        onConfirm={async () => {
+          const item = confirmItem;
+          setConfirmItem(null);
+          if (item) await item.onConfirm();
+        }}
+        title={confirmItem?.title || ""}
+        message={confirmItem?.message || ""}
+        variant="danger"
+      />
 
       <ConfirmDialog
         show={showConfirm}

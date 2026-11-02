@@ -110,10 +110,12 @@ urlpatterns = [
     path("dashboard/", views.DashboardView.as_view(), name="dashboard"),
     path("dashboards/me/", MyDashboardView.as_view(), name="my-dashboard"),
     path("reports/", views.ReportsView.as_view(), name="reports"),
+     path("payments-feed/", views.PaymentsFeedView.as_view(), name="payments-feed"),
+     path("staff-revenue/today/", views.StaffRevenueTodayView.as_view(), name="staff-revenue-today"),
     path("transactions/", views.AllTransactionsView.as_view(), name="transactions"),
     path("it-support/dashboard/", views.ITSupportDashboardView.as_view()),
     path("qr-verify/bulk-payment/<uuid:bulk_payment_id>/", views.QRVerifyBulkPaymentView.as_view()),
-    path("qr-scan/", views.QRScanLookupView.as_view()),
+    path("qr-scan/", views.QRScanLookupView.as_view()), 
 
     path("modules/settings/", ModuleSettingsView.as_view()),
     path("modules/enabled/", EnabledModulesView.as_view()),

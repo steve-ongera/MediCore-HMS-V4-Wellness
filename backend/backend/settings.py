@@ -266,3 +266,4 @@ PACS_ORTHANC_PASSWORD = config("PACS_ORTHANC_PASSWORD", default="")
 
 FOLLOW_UP_MAX_DAYS = 14
 BILL_ADJUSTMENT_VALID_DAYS = 7   # how long an approval stays usable (default 7)
+HOSPITAL_OWNER_USERNAMES = ["dr.gordon"]

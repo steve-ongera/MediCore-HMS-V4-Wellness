@@ -6,17 +6,27 @@ import { toast } from "../../context/ToastContext";
 import { getBulkPaymentReceipt } from "../../services/api";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
+// To use a different image on the right, import it here, e.g.:
+// import clinicLogo from "../../assets/clinic-logo.png";
 
 // ---------------------------------------------------------------------------
 // RECEIPT PDF — EDIT THESE: clinic details shown on the receipt header/footer
 // ---------------------------------------------------------------------------
 const CLINIC = {
   name: "WELLNESS MEDICAL CLINIC",
+  subtitle: "(Kwa Dr. Gordon)", // shown under the clinic name ("" to hide)
   addressLine1: "P.O BOX 80700, MOMBASA", // <-- your P.O. Box + address
   addressLine2: "Tel:+254 712 109 615  |  Email: gordon21owens@yahoo.com", // <-- phone + email
   motto: "YOUR HEALTH, OUR PRIORITY", // <-- motto ("" to hide)
   footerName: "Wellness Medical Clinic",
   poweredBy: "Powered by Medicore (www.medicore.com)", // ("" to hide)
+};
+
+// PDF header logos: one at the far left, one at the far right.
+// Both use the same image for now. Point `right` at a second import to change it.
+const RC_LOGOS = {
+  left: medicoreLogo,
+  right: medicoreLogo, // e.g. clinicLogo
 };
 
 const RC_NAVY = [31, 56, 100];
@@ -86,43 +96,71 @@ export default function BulkPaymentReceipt() {
     const marginX = 10;
     const year = new Date().getFullYear();
 
-    const [base64Logo, base64Qr] = await Promise.all([
-      getImageBase64(medicoreLogo),
+    const [base64LogoLeft, base64LogoRight, base64Qr] = await Promise.all([
+      getImageBase64(RC_LOGOS.left),
+      getImageBase64(RC_LOGOS.right),
       getImageBase64(receipt.qr_code_url),
     ]);
 
-    // --- Header: logo left, clinic details centred ---
-    if (base64Logo) {
-      const props = doc.getImageProperties(base64Logo);
+    // --- Header: logo at the far LEFT, logo at the far RIGHT,
+    //     clinic details centred between them ---
+    const LOGO_TOP = 6;
+    const LOGO_MAX_H = 13;
+    const LOGO_MAX_W = 22; // kept narrow so the centred text never runs under a logo
+
+    const drawLogo = (base64, side) => {
+      if (!base64) return;
+      const props = doc.getImageProperties(base64);
       const ratio = props.width / props.height || 1;
-      const maxH = 13;
-      const maxW = 28;
-      let drawW = maxH * ratio;
-      let drawH = maxH;
-      if (drawW > maxW) {
-        drawW = maxW;
+      let drawW = LOGO_MAX_H * ratio;
+      let drawH = LOGO_MAX_H;
+      if (drawW > LOGO_MAX_W) {
+        drawW = LOGO_MAX_W;
         drawH = drawW / ratio;
       }
-      doc.addImage(base64Logo, "PNG", marginX, 6 + (maxH - drawH) / 2, drawW, drawH);
-    }
+      const x = side === "left" ? marginX : pageWidth - marginX - drawW;
+      const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
+      doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
+    };
+
+    drawLogo(base64LogoLeft, "left");
+    drawLogo(base64LogoRight, "right");
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(14);
+    doc.setFontSize(13);
     doc.setTextColor(...RC_NAVY);
-    doc.text(CLINIC.name, pageWidth / 2, 12, { align: "center" });
+    doc.text(CLINIC.name, pageWidth / 2, 11, { align: "center" });
+
+    if (CLINIC.subtitle) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(...RC_NAVY);
+      doc.text(CLINIC.subtitle, pageWidth / 2, 15, { align: "center" });
+    }
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(6.5);
     doc.setTextColor(...RC_BLACK);
-    doc.text(CLINIC.addressLine1, pageWidth / 2, 16.5, { align: "center" });
-    doc.text(CLINIC.addressLine2, pageWidth / 2, 19.5, { align: "center" });
+    doc.text(CLINIC.addressLine1, pageWidth / 2, 18.5, { align: "center" });
+    doc.text(CLINIC.addressLine2, pageWidth / 2, 21.5, { align: "center" });
 
     if (CLINIC.motto) {
       doc.setFont("helvetica", "italic");
       doc.setFontSize(6.5);
       doc.setTextColor(110, 110, 110);
-      doc.text(CLINIC.motto, pageWidth / 2, 22.8, { align: "center" });
+      doc.text(CLINIC.motto, pageWidth / 2, 24.5, { align: "center" });
     }
+
+    doc.setDrawColor(...RC_NAVY);
+    doc.setLineWidth(0.6);
+    doc.line(marginX, 26.8, pageWidth - marginX, 26.8);
+
+    // --- Title (generated date sits on the right of the title row,
+    //     because the top-right corner is now taken by the logo) ---
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...RC_NAVY);
+    doc.text("COMBINED PAYMENT RECEIPT", pageWidth / 2, 31.5, { align: "center" });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(5.5);
@@ -130,19 +168,9 @@ export default function BulkPaymentReceipt() {
     doc.text(
       `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
       pageWidth - marginX,
-      8.5,
+      31.5,
       { align: "right" }
     );
-
-    doc.setDrawColor(...RC_NAVY);
-    doc.setLineWidth(0.6);
-    doc.line(marginX, 25.5, pageWidth - marginX, 25.5);
-
-    // --- Title ---
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(9.5);
-    doc.setTextColor(...RC_NAVY);
-    doc.text("COMBINED PAYMENT RECEIPT", pageWidth / 2, 31, { align: "center" });
 
     // --- Receipt no + date ---
     doc.setFont("helvetica", "normal");

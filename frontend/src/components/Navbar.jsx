@@ -9,15 +9,36 @@ import PageSearch from "./PageSearch.jsx";
 import useFullscreen from "../hooks/useFullscreen.js";
 import { useDevice } from "../utils/device";
 
+// Below this width (px) the breadcrumbs are hidden instead of showing a tiny stub
+const MIN_CRUMB_WIDTH = 160;
+
+const UUID_RE = /^[0-9a-f]{8}(-?[0-9a-f]{4}){3}-?[0-9a-f]{12}$/i;
+
+function safeDecode(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function crumbLabel(segment) {
+  const decoded = safeDecode(segment);
+  // Long IDs -> "191908e6…"
+  if (UUID_RE.test(decoded)) return decoded.slice(0, 8) + "…";
+  return decoded.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 // "/billing/payments" -> "Billing / Payments"
 function useBreadcrumbs() {
   const { pathname } = useLocation();
   const segments = pathname.split("/").filter(Boolean);
 
-  if (segments.length === 0) return [{ label: "Dashboard", to: "/" }];
+  if (segments.length === 0) return [{ label: "Dashboard", full: "Dashboard", to: "/" }];
 
   return segments.map((segment, i) => ({
-    label: segment.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+    label: crumbLabel(segment),
+    full: safeDecode(segment),
     to: "/" + segments.slice(0, i + 1).join("/"),
   }));
 }
@@ -48,6 +69,10 @@ export default function Navbar({ onToggleSidebar }) {
   const [loggingOut, setLoggingOut] = useState(false);
   const menuRef = useRef(null);
 
+  // Hide breadcrumbs entirely when there isn't enough room for them
+  const crumbsRef = useRef(null);
+  const [crumbsFit, setCrumbsFit] = useState(true);
+
   const { isFullscreen, wantsFullscreen, enter, toggle } = useFullscreen();
 
   // The Fullscreen API does not exist on iPhone and is pointless on phones.
@@ -55,6 +80,18 @@ export default function Navbar({ onToggleSidebar }) {
     !isMobile &&
     typeof document !== "undefined" &&
     (document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+  useEffect(() => {
+    const el = crumbsRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+
+    const check = () => setCrumbsFit(el.clientWidth >= MIN_CRUMB_WIDTH);
+    check();
+
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Close the profile menu on a tap/click outside it. `pointerdown` covers
   // mouse, touch and pen in one event — `mousedown` is unreliable on phones.
@@ -134,14 +171,25 @@ export default function Navbar({ onToggleSidebar }) {
             <i className="bi bi-list" style={{ fontSize: 22 }} aria-hidden="true" />
           </button>
 
-          <nav className="navbar__breadcrumbs" aria-label="Breadcrumb">
+          <nav
+            ref={crumbsRef}
+            className={`navbar__breadcrumbs${crumbsFit ? "" : " is-hidden"}`}
+            aria-label="Breadcrumb"
+            aria-hidden={!crumbsFit}
+          >
             {crumbs.map((crumb, i) => (
-              <span key={crumb.to} style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-                {i > 0 && <i className="bi bi-chevron-right" style={{ fontSize: 10 }} aria-hidden="true" />}
+              <span key={crumb.to} className="navbar__crumb">
+                {i > 0 && (
+                  <i className="bi bi-chevron-right navbar__crumb-sep" aria-hidden="true" />
+                )}
                 {i === crumbs.length - 1 ? (
-                  <span className="is-current" aria-current="page">{crumb.label}</span>
+                  <span className="is-current" aria-current="page" title={crumb.full}>
+                    {crumb.label}
+                  </span>
                 ) : (
-                  <Link to={crumb.to}>{crumb.label}</Link>
+                  <Link to={crumb.to} title={crumb.full}>
+                    {crumb.label}
+                  </Link>
                 )}
               </span>
             ))}

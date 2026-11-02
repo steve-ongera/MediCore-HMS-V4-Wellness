@@ -18,7 +18,10 @@ from rest_framework import serializers
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import IsAuthenticated, BasePermission
 
-from api.views import BaseModelViewSet, OutOfStockError
+from api.views import (
+    BaseModelViewSet, OutOfStockError,
+    adjust_order_invoice_amount, cancel_invoice_for_removal,
+)
 from api.models import (
     Patient, Invoice, MedicineBatch, StockTransaction, StockTransactionType, Role, ICD10Code,
 )
@@ -171,10 +174,11 @@ class EmergencyVisitViewSet(BaseModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
 
-        # The detail serializer nests the medication orders, and each order now
+        # The detail serializer nests the medication orders, and each order
         # exposes unit_price / total_amount / is_locked. Load the medicine, the
         # prescriber and the administrations up front so a visit with N orders
-        # costs a fixed number of queries instead of 2-3 per order. The list /
+        # costs a fixed number of queries instead of 2-3 per order. Lab orders
+        # also load their test and invoice (for the billed amount). The list /
         # and active endpoints use the light serializer, so they skip this.
         if self.action not in ("list", "active"):
             qs = qs.prefetch_related(
@@ -183,7 +187,8 @@ class EmergencyVisitViewSet(BaseModelViewSet):
                     queryset=EmergencyMedicationOrder.objects.select_related("medicine", "ordered_by")
                     .prefetch_related("administrations"),
                 ),
-                "vitals", "notes", "procedures", "bay_charges", "diagnoses", "lab_orders",
+                "vitals", "notes", "procedures", "bay_charges", "diagnoses",
+                "lab_orders__test", "lab_orders__invoice",
             )
         # EmergencyVisit has no branch field of its own, so it is derived through
         # visit.branch. Applied here so it covers list, active, retrieve, and every
@@ -213,7 +218,7 @@ class EmergencyVisitViewSet(BaseModelViewSet):
 
         bay = None
         if data.get("bay"):
-            # CHANGED: a branch-scoped user can only pick a bay at their own branch.
+            # A branch-scoped user can only pick a bay at their own branch.
             bay_qs = EmergencyBay.objects.filter(pk=data["bay"])
             if accessible is not None:
                 bay_qs = bay_qs.filter(branch_id__in=accessible)
@@ -269,7 +274,12 @@ class EmergencyVisitViewSet(BaseModelViewSet):
                 ed_visit.visit = ensure_emergency_visit(ed_visit.patient, registered_by=request.user)
                 ed_visit.save(update_fields=["visit"])
 
-        invoices = Invoice.objects.filter(visit=ed_visit.visit).order_by("created_at")
+        # Cancelled ("deleted") invoices must not show up or count towards the totals.
+        invoices = (
+            Invoice.objects.filter(visit=ed_visit.visit)
+            .exclude(status="CANCELLED")
+            .order_by("created_at")
+        )
         breakdown = {}
         grand_total = 0
         amount_paid = 0
@@ -553,7 +563,6 @@ class EmergencyVisitViewSet(BaseModelViewSet):
                 ed_visit.bay.save(update_fields=["status"])
 
         return Response(EmergencyVisitSerializer(ed_visit).data)
-
     
 
 LAB_PROCESSING_ROLES = (Role.LAB_TECHNOLOGIST, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
@@ -565,6 +574,7 @@ class CanProcessEmergencyLab(BasePermission):
     def has_permission(self, request, view):
         u = request.user
         return bool(u and u.is_authenticated and u.role in LAB_PROCESSING_ROLES)
+
 
 
 class EmergencyLabOrderViewSet(BaseModelViewSet):
@@ -649,6 +659,20 @@ class EmergencyLabOrderViewSet(BaseModelViewSet):
                 inv.save(update_fields=["status"])
         return Response(EmergencyLabOrderSerializer(order, context={"request": request}).data)
 
+    @action(detail=True, methods=["post"], url_path="adjust-amount")
+    def adjust_amount(self, request, pk=None):
+        """
+        POST /emergency-lab-orders/{id}/adjust-amount/  { amount, reason? }
+        Edit what the patient is billed for this test. Doctor / admin only, written to
+        InvoiceAdjustment, and never allowed below what has already been paid.
+        """
+        order = self.get_object()
+        adjust_order_invoice_amount(request, order)
+        order.refresh_from_db()
+        return Response(EmergencyLabOrderSerializer(order, context={"request": request}).data)
+
+
+    
 class TriageVitalsViewSet(BaseModelViewSet):
     queryset = TriageVitals.objects.all()
     serializer_class = TriageVitalsSerializer
@@ -776,8 +800,10 @@ class EmergencyProcedureCatalogViewSet(BaseModelViewSet):
         )
         return Response(EmergencyProcedureCatalogSerializer(procedure).data, status=status.HTTP_201_CREATED)
 
+
+
 class EmergencyProcedureViewSet(BaseModelViewSet):
-    queryset = EmergencyProcedure.objects.select_related("procedure", "emergency_visit").all()
+    queryset = EmergencyProcedure.objects.select_related("procedure", "emergency_visit", "invoice").all()
     serializer_class = EmergencyProcedureSerializer
     filterset_fields = ["emergency_visit", "status"]
 
@@ -789,6 +815,25 @@ class EmergencyProcedureViewSet(BaseModelViewSet):
         proc.completed_at = timezone.now()
         proc.save(update_fields=["status", "performed_by", "completed_at"])
         return Response(EmergencyProcedureSerializer(proc).data)
+
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        """
+        POST /emergency-procedures/{id}/cancel/
+        Cancels a procedure that has not been done yet and its invoice. Refused if the
+        patient has already paid something towards it (refund first).
+        """
+        proc = self.get_object()
+        if proc.status != EmergencyProcedureStatus.ORDERED:
+            raise ValidationError({"detail": "Only procedures that haven't been done yet can be cancelled."})
+        with transaction.atomic():
+            if proc.invoice_id and proc.invoice.status != "CANCELLED":
+                cancel_invoice_for_removal(proc.invoice)
+            proc.status = EmergencyProcedureStatus.CANCELLED
+            proc.save(update_fields=["status"])
+        return Response(EmergencyProcedureSerializer(proc).data)
+
+    
 
 MED_ORDER_EDIT_ROLES = (Role.DOCTOR, Role.SUPER_ADMIN, Role.GROUP_ADMIN)
 
@@ -829,7 +874,6 @@ class EmergencyMedicationAdministrationViewSet(BaseModelViewSet):
         if status_value == EmergencyAdministrationStatus.GIVEN and not order.is_currently_due:
             raise ValidationError({"detail": "This dose was already given recently. Please wait before administering again."})
 
-
         medicine = order.medicine
         quantity = order.quantity
         batch = (
@@ -857,10 +901,13 @@ class EmergencyMedicationAdministrationViewSet(BaseModelViewSet):
                 ed_visit.visit = visit
                 ed_visit.save(update_fields=["visit"])
 
+            # A custom agreed amount for the whole line wins over the list price.
+            amount = order.line_amount if order.line_amount is not None else medicine.unit_price * quantity
+
             invoice = raise_emergency_invoice(
                 ed_visit.patient, visit,
                 f"ED Medication - {medicine.name} x{quantity} ({ed_visit.visit_number})",
-                medicine.unit_price * quantity,
+                amount,
             )
             admin_record.invoice = invoice
             admin_record.save(update_fields=["invoice"])
