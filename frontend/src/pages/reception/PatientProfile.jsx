@@ -3,6 +3,8 @@ import { useParams, Link } from "react-router-dom";
 import { toast } from "../../context/ToastContext";
 import {
   getPatientSummary,
+  getPatientConsultationHistory,
+  getPatientBilling,
   createAllergy,
   deleteAllergy,
   createMedicalHistoryNote,
@@ -12,12 +14,490 @@ import DataTable from "../../components/DataTable";
 import StatusBadge from "../../components/StatusBadge";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import LoadingSpinner from "../../components/LoadingSpinner";
-import { formatDate, formatDateTime } from "../../utils/formatters";
+import { formatCurrency, formatDate, formatDateTime } from "../../utils/formatters";
 
 const SEVERITY_VARIANT = { MILD: "neutral", MODERATE: "warning", SEVERE: "danger" };
 
 const EMPTY_ALLERGY = { substance: "", reaction: "", severity: "MILD" };
 const EMPTY_HISTORY = { condition: "", notes: "", diagnosed_date: "" };
+
+// ---------------------------------------------------------------------------
+// Consultation history styles
+// ---------------------------------------------------------------------------
+const HISTORY_CSS = `
+.ch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: var(--space-3, 12px); }
+.ch-toggle { display: inline-flex; gap: 4px; }
+.ch-account { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3, 12px); margin-bottom: var(--space-4, 16px); }
+.ch-account__item { border: 1px solid var(--border, #e5e7eb); border-radius: var(--radius-md, 8px); padding: 10px 14px; }
+.ch-account__label { font-size: 0.75rem; color: var(--text-muted, #6b7280); }
+.ch-account__value { font-size: 1.05rem; font-weight: 700; }
+
+.ch-item { border: 1px solid var(--border, #e5e7eb); border-radius: var(--radius-md, 8px); margin-bottom: var(--space-3, 12px); overflow: hidden; }
+.ch-item__head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; background: none; border: none; text-align: left; cursor: pointer; color: inherit; }
+.ch-item__head:hover { background: var(--surface-hover, rgba(0,0,0,0.03)); }
+.ch-item__chev { flex-shrink: 0; transition: transform 0.15s ease; }
+.ch-item.is-open .ch-item__chev { transform: rotate(90deg); }
+.ch-item__main { flex: 1; min-width: 0; }
+.ch-item__title { font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ch-item__sub { font-size: 0.78rem; color: var(--text-muted, #6b7280); margin-top: 2px; word-break: break-word; }
+.ch-item__money { display: flex; gap: 14px; flex-shrink: 0; text-align: right; font-size: 0.78rem; }
+.ch-item__money strong { display: block; font-size: 0.9rem; }
+.ch-item__body { padding: 4px 16px 16px; border-top: 1px solid var(--border, #e5e7eb); }
+
+.ch-section { margin-top: var(--space-4, 16px); }
+.ch-section__title { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted, #6b7280); margin-bottom: 6px; }
+.ch-note { margin-bottom: 8px; font-size: 0.875rem; white-space: pre-wrap; word-break: break-word; }
+.ch-note__label { font-size: 0.75rem; color: var(--text-muted, #6b7280); display: block; }
+.ch-vitals { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 0.82rem; }
+.ch-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ch-table-wrap { overflow-x: auto; }
+.ch-table-wrap .data-table { font-size: 0.8rem; }
+.ch-num { text-align: right; white-space: nowrap; }
+.ch-total td { font-weight: 700; border-top: 2px solid var(--border, #e5e7eb); }
+
+@media (max-width: 720px) {
+  .ch-account { grid-template-columns: 1fr; }
+  .ch-item__money { display: none; }
+}
+`;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+const humanize = (value) => (value ? String(value).replace(/_/g, " ") : "—");
+
+// A prescription counts as "already billed" once pharmacy has dispensed it
+// (or the API tells us it has an invoice).
+const isRxBilled = (rx) => !!(rx.is_dispensed || rx.is_billed || rx.invoice);
+
+// Same matching logic as the Consultation Detail page: a medicine is "pending"
+// only if no invoice on that visit already covers it.
+const MEDICINE_TYPE = /medic|pharm|prescri|drug/i;
+const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+
+const getUnbilledRx = (prescriptions = [], invoices = [], visitId) => {
+  const visitInvoices = invoices.filter((b) => String(b.visit) === String(visitId));
+  const medInvoices = visitInvoices.filter((b) =>
+    MEDICINE_TYPE.test(`${b.source_type || ""} ${b.source_type_display || ""}`)
+  );
+  const candidates = prescriptions.filter((rx) => !rx.is_unavailable);
+
+  const referencedByInvoice = (rx) =>
+    visitInvoices.some(
+      (b) =>
+        sameId(b.prescription, rx.id) ||
+        sameId(b.prescription_id, rx.id) ||
+        sameId(b.source_id, rx.id) ||
+        sameId(b.source_object_id, rx.id) ||
+        sameId(b.object_id, rx.id) ||
+        (medInvoices.includes(b) &&
+          b.description &&
+          rx.medicine_name &&
+          b.description.toLowerCase().includes(rx.medicine_name.toLowerCase()))
+    );
+
+  const billed = candidates.filter((rx) => isRxBilled(rx) || referencedByInvoice(rx));
+  const rest = candidates.filter((rx) => !billed.includes(rx));
+
+  let uncovered =
+    medInvoices.reduce((s, b) => s + Number(b.amount || 0), 0) -
+    billed.reduce((s, rx) => s + Number(rx.total_amount || 0), 0);
+
+  return rest.filter((rx) => {
+    const t = Number(rx.total_amount || 0);
+    if (t > 0 && uncovered >= t - 0.01) {
+      uncovered -= t;
+      return false;
+    }
+    return true;
+  });
+};
+
+// Billed / paid / outstanding for one consultation (its visit's invoices + pending medicines)
+const consultationMoney = (consultation, invoices) => {
+  const visitInvoices = invoices.filter((b) => String(b.visit) === String(consultation.visit));
+  const pendingRx = getUnbilledRx(consultation.prescriptions || [], invoices, consultation.visit);
+  const pendingTotal = pendingRx.reduce((s, rx) => s + Number(rx.total_amount || 0), 0);
+  const billed = visitInvoices.reduce((s, b) => s + Number(b.amount || 0), 0) + pendingTotal;
+  const paid = visitInvoices.reduce((s, b) => s + Number(b.amount_paid || 0), 0);
+  return { visitInvoices, pendingRx, pendingTotal, billed, paid, outstanding: billed - paid };
+};
+
+const NOTE_FIELDS = [
+  ["chief_complaint", "Chief complaint"],
+  ["history_of_present_illness", "History of present illness"],
+  ["physical_examination", "Physical examination"],
+  ["treatment_plan", "Treatment plan"],
+  ["clinical_notes", "Clinical notes"],
+];
+
+const VITAL_FIELDS = [
+  ["weight_kg", "Weight", "kg"],
+  ["height_cm", "Height", "cm"],
+  ["bmi", "BMI", ""],
+  ["temperature_c", "Temp", "°C"],
+  ["pulse_bpm", "Pulse", "bpm"],
+  ["respiratory_rate", "Resp. rate", "/min"],
+  ["oxygen_saturation", "SpO₂", "%"],
+];
+
+const vitalsList = (v) => {
+  if (!v) return [];
+  const items = [];
+  if (v.bp_systolic != null && v.bp_diastolic != null) {
+    items.push(`BP ${v.bp_systolic}/${v.bp_diastolic} mmHg`);
+  }
+  VITAL_FIELDS.forEach(([key, label, unit]) => {
+    if (v[key] !== null && v[key] !== undefined && v[key] !== "") {
+      items.push(`${label} ${v[key]}${unit ? ` ${unit}` : ""}`);
+    }
+  });
+  return items;
+};
+
+// ---------------------------------------------------------------------------
+// One consultation in the history list
+// ---------------------------------------------------------------------------
+function ConsultationHistoryItem({ consultation: c, invoices, billingAvailable, open, onToggle }) {
+  const money = consultationMoney(c, invoices);
+  const primaryDx = c.diagnoses?.find((d) => d.is_primary) || c.diagnoses?.[0];
+  const headline = primaryDx
+    ? `${primaryDx.code} · ${primaryDx.description}`
+    : c.chief_complaint || "No diagnosis recorded";
+  const notes = NOTE_FIELDS.filter(([key]) => c[key] && String(c[key]).trim());
+  const vitals = vitalsList(c.vitals);
+
+  return (
+    <div className={`ch-item${open ? " is-open" : ""}`}>
+      <button type="button" className="ch-item__head" onClick={onToggle} aria-expanded={open}>
+        <i className="bi bi-chevron-right ch-item__chev"></i>
+        <div className="ch-item__main">
+          <div className="ch-item__title">
+            <span>{formatDate(c.visit_date || c.started_at)}</span>
+            <span className="cell-mono">{c.visit_number}</span>
+            <StatusBadge status={c.status} />
+            {c.is_follow_up && <span className="badge badge-primary">Follow-up</span>}
+          </div>
+          <div className="ch-item__sub">
+            {[c.department_name, c.doctor_name, c.branch_name].filter(Boolean).join(" · ") || "—"}
+            {" — "}
+            {headline}
+          </div>
+        </div>
+        {billingAvailable && (
+          <div className="ch-item__money">
+            <div>
+              <span className="text-muted">Billed</span>
+              <strong>{formatCurrency(money.billed)}</strong>
+            </div>
+            <div>
+              <span className="text-muted">Paid</span>
+              <strong>{formatCurrency(money.paid)}</strong>
+            </div>
+            <div>
+              <span className="text-muted">Balance</span>
+              <strong className={money.outstanding > 0 ? "text-danger" : "text-success"}>
+                {formatCurrency(money.outstanding)}
+              </strong>
+            </div>
+          </div>
+        )}
+      </button>
+
+      {open && (
+        <div className="ch-item__body">
+          {/* Clinical notes + vitals */}
+          <div className="ch-section">
+            <div className="ch-section__title">Clinical notes</div>
+            {vitals.length > 0 && (
+              <div className="ch-vitals" style={{ marginBottom: 8 }}>
+                {vitals.map((v) => (
+                  <span key={v}>{v}</span>
+                ))}
+              </div>
+            )}
+            {notes.length ? (
+              notes.map(([key, label]) => (
+                <div className="ch-note" key={key}>
+                  <span className="ch-note__label">{label}</span>
+                  {c[key]}
+                </div>
+              ))
+            ) : (
+              <div className="text-sm text-tertiary">No clinical notes recorded.</div>
+            )}
+            {c.follow_up_valid_until && (
+              <div className="text-sm text-muted">
+                Free follow-up valid until {formatDate(c.follow_up_valid_until)}
+              </div>
+            )}
+          </div>
+
+          {/* Diagnoses */}
+          <div className="ch-section">
+            <div className="ch-section__title">Diagnoses</div>
+            {c.diagnoses?.length ? (
+              <div className="ch-chips">
+                {c.diagnoses.map((d) => (
+                  <span key={d.id} className={`diagnosis-chip ${d.is_primary ? "is-primary" : ""}`}>
+                    <span className="diagnosis-chip__code">{d.code}</span>
+                    <span>{d.description}</span>
+                    {d.is_primary && <span className="badge badge-primary">Primary</span>}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="text-sm text-tertiary">None recorded.</div>
+            )}
+          </div>
+
+          {/* Prescriptions */}
+          <div className="ch-section">
+            <div className="ch-section__title">Prescriptions</div>
+            {c.prescriptions?.length ? (
+              <div className="ch-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Medicine</th>
+                      <th>Dosage</th>
+                      <th>Frequency</th>
+                      <th>Duration</th>
+                      <th className="ch-num">Qty</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {c.prescriptions.map((rx) => (
+                      <tr key={rx.id}>
+                        <td className="cell-primary">{rx.medicine_name}</td>
+                        <td>{rx.dosage}</td>
+                        <td>{rx.frequency || "—"}</td>
+                        <td>{rx.duration || "—"}</td>
+                        <td className="ch-num">{rx.quantity}</td>
+                        <td>
+                          {rx.is_unavailable ? (
+                            <span className="badge badge-warning">Not in stock</span>
+                          ) : (
+                            <StatusBadge status={rx.is_dispensed ? "DISPENSED" : "PENDING"} />
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-sm text-tertiary">None prescribed.</div>
+            )}
+          </div>
+
+          {/* Procedures */}
+          <div className="ch-section">
+            <div className="ch-section__title">Procedures performed</div>
+            {c.procedures?.length ? (
+              <div className="ch-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Description</th>
+                      <th>Performed by</th>
+                      <th>Time</th>
+                      <th className="ch-num">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {c.procedures.map((p) => (
+                      <tr key={p.id}>
+                        <td className="cell-primary">{p.description}</td>
+                        <td>{p.performed_by_name || "—"}</td>
+                        <td>{p.performed_at ? formatDateTime(p.performed_at) : "—"}</td>
+                        <td className="ch-num">{formatCurrency(p.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-sm text-tertiary">None recorded.</div>
+            )}
+          </div>
+
+          {/* Lab orders */}
+          <div className="ch-section">
+            <div className="ch-section__title">Lab orders</div>
+            {c.lab_orders?.length ? (
+              <div className="ch-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Test</th>
+                      <th>Status</th>
+                      <th>Result</th>
+                      <th className="ch-num">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {c.lab_orders.map((o) => (
+                      <tr key={o.id}>
+                        <td className="cell-primary">{o.test_name}</td>
+                        <td>
+                          <StatusBadge status={o.status} />
+                        </td>
+                        <td style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                          {o.result?.result_text || (o.result ? "Result attached" : "—")}
+                          {o.result?.result_file && (
+                            <>
+                              {" "}
+                              <a href={o.result.result_file} target="_blank" rel="noreferrer">
+                                <i className="bi bi-paperclip"></i> File
+                              </a>
+                            </>
+                          )}
+                        </td>
+                        <td className="ch-num">{formatCurrency(o.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-sm text-tertiary">None ordered.</div>
+            )}
+          </div>
+
+          {/* Radiology orders */}
+          <div className="ch-section">
+            <div className="ch-section__title">Radiology orders</div>
+            {c.radiology_orders?.length ? (
+              <div className="ch-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Test</th>
+                      <th>Status</th>
+                      <th>Report</th>
+                      <th className="ch-num">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {c.radiology_orders.map((o) => (
+                      <tr key={o.id}>
+                        <td className="cell-primary">{o.test_name}</td>
+                        <td>
+                          <StatusBadge status={o.status} />
+                        </td>
+                        <td style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                          {o.result?.radiologist_notes || (o.result ? "Report attached" : "—")}
+                          {o.result?.report_file && (
+                            <>
+                              {" "}
+                              <a href={o.result.report_file} target="_blank" rel="noreferrer">
+                                <i className="bi bi-paperclip"></i> Report
+                              </a>
+                            </>
+                          )}
+                          {o.result?.image_file && (
+                            <>
+                              {" "}
+                              <a href={o.result.image_file} target="_blank" rel="noreferrer">
+                                <i className="bi bi-image"></i> Image
+                              </a>
+                            </>
+                          )}
+                        </td>
+                        <td className="ch-num">{formatCurrency(o.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-sm text-tertiary">None ordered.</div>
+            )}
+          </div>
+
+          {/* Billing for this visit */}
+          <div className="ch-section">
+            <div className="ch-section__title">Billing &amp; payments for this visit</div>
+            {!billingAvailable ? (
+              <div className="text-sm text-tertiary">Billing details are not available.</div>
+            ) : money.visitInvoices.length === 0 && money.pendingRx.length === 0 ? (
+              <div className="text-sm text-tertiary">No charges recorded for this visit.</div>
+            ) : (
+              <div className="ch-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Invoice</th>
+                      <th>Type</th>
+                      <th>Description</th>
+                      <th className="ch-num">Amount</th>
+                      <th className="ch-num">Paid</th>
+                      <th className="ch-num">Balance</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {money.visitInvoices.map((b) => (
+                      <tr key={b.id}>
+                        <td className="cell-mono">{b.invoice_number}</td>
+                        <td>{b.source_type_display || humanize(b.source_type)}</td>
+                        <td>{b.description || "—"}</td>
+                        <td className="ch-num">{formatCurrency(b.amount)}</td>
+                        <td className="ch-num">{formatCurrency(b.amount_paid || 0)}</td>
+                        <td className="ch-num">{formatCurrency(b.balance || 0)}</td>
+                        <td>
+                          <StatusBadge status={b.status} />
+                        </td>
+                      </tr>
+                    ))}
+                    {money.pendingRx.map((rx) => (
+                      <tr key={`rx-${rx.id}`}>
+                        <td>—</td>
+                        <td>Medicine</td>
+                        <td>
+                          {rx.medicine_name} - {rx.dosage} (Qty {rx.quantity})
+                        </td>
+                        <td className="ch-num">{formatCurrency(rx.total_amount)}</td>
+                        <td className="ch-num">{formatCurrency(0)}</td>
+                        <td className="ch-num">{formatCurrency(rx.total_amount)}</td>
+                        <td>
+                          <span className="badge badge-warning">Not yet billed</span>
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="ch-total">
+                      <td colSpan={3} className="ch-num">
+                        Total
+                      </td>
+                      <td className="ch-num">{formatCurrency(money.billed)}</td>
+                      <td className="ch-num">{formatCurrency(money.paid)}</td>
+                      <td className="ch-num">{formatCurrency(money.outstanding)}</td>
+                      <td></td>
+                    </tr>
+                  </tbody>
+                </table>
+                {money.pendingTotal > 0 && (
+                  <div className="text-xs text-muted" style={{ marginTop: 4 }}>
+                    Medicines marked "Not yet billed" are estimates (unit price × quantity); pharmacy bills them when
+                    dispensed.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div style={{ marginTop: "var(--space-4, 16px)", textAlign: "right" }}>
+            <Link to={`/doctor/consultations/${c.id}`} className="btn btn-secondary btn-sm">
+              <i className="bi bi-box-arrow-up-right me-1"></i> Open consultation
+            </Link>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function PatientProfile() {
   const { id } = useParams();
@@ -35,8 +515,19 @@ export default function PatientProfile() {
 
   const [pendingDelete, setPendingDelete] = useState(null);
 
+  // Consultation history + billing (each loads on its own so one failing never blocks the other)
+  const [consultations, setConsultations] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const [invoices, setInvoices] = useState([]);
+  const [billingAvailable, setBillingAvailable] = useState(false);
+  const [historyView, setHistoryView] = useState("summary"); // "summary" | "full"
+  const [openIds, setOpenIds] = useState([]); // consultations opened individually in summary view
+
   useEffect(() => {
     load();
+    loadConsultationHistory();
+    loadBilling();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -51,6 +542,35 @@ export default function PatientProfile() {
       setLoading(false);
     }
   };
+
+  const loadConsultationHistory = async () => {
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const data = await getPatientConsultationHistory(id);
+      setConsultations(data.consultations || []);
+    } catch (err) {
+      setConsultations([]);
+      setHistoryError(err.message || "Failed to load consultation history");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const loadBilling = async () => {
+    try {
+      const data = await getPatientBilling(id);
+      setInvoices(data.invoices || []);
+      setBillingAvailable(true);
+    } catch (err) {
+      // Billing is optional here: show consultations without money columns
+      setInvoices([]);
+      setBillingAvailable(false);
+    }
+  };
+
+  const toggleOpen = (cid) =>
+    setOpenIds((prev) => (prev.includes(cid) ? prev.filter((x) => x !== cid) : [...prev, cid]));
 
   const handleAddAllergy = async (e) => {
     e.preventDefault();
@@ -107,6 +627,11 @@ export default function PatientProfile() {
 
   const { patient, previous_visits, allergies, medical_history, current_medications } = summary;
 
+  // Account-wide totals (every non-cancelled invoice for this patient at the user's branch)
+  const accountBilled = invoices.reduce((s, b) => s + Number(b.amount || 0), 0);
+  const accountPaid = invoices.reduce((s, b) => s + Number(b.amount_paid || 0), 0);
+  const accountOutstanding = accountBilled - accountPaid;
+
   const visitColumns = [
     { key: "visit_number", label: "Visit #", render: (row) => <span className="cell-mono">{row.visit_number}</span> },
     { key: "department_name", label: "Department", render: (row) => row.department_name },
@@ -139,6 +664,8 @@ export default function PatientProfile() {
 
   return (
     <>
+      <style>{HISTORY_CSS}</style>
+
       <div className="page-header">
         <div>
           <div className="page-eyebrow">Patient Profile</div>
@@ -270,6 +797,96 @@ export default function PatientProfile() {
                   </div>
                   <div className="stat-card__value">{previous_visits.length}</div>
                 </div>
+              </div>
+
+              {/* ---------------- Consultation history ---------------- */}
+              <div style={{ marginTop: "var(--space-6, 24px)" }}>
+                <div className="ch-toolbar">
+                  <h5 className="card-title" style={{ marginBottom: 0 }}>
+                    <i className="bi bi-journal-medical me-1"></i> Consultation History
+                    {!historyLoading && !historyError && (
+                      <span className="badge badge-primary" style={{ marginLeft: 8 }}>
+                        {consultations.length}
+                      </span>
+                    )}
+                  </h5>
+                  {consultations.length > 0 && (
+                    <div className="ch-toggle">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${historyView === "summary" ? "btn-primary" : "btn-secondary"}`}
+                        onClick={() => setHistoryView("summary")}
+                      >
+                        <i className="bi bi-list-ul me-1"></i> Summary
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${historyView === "full" ? "btn-primary" : "btn-secondary"}`}
+                        onClick={() => setHistoryView("full")}
+                      >
+                        <i className="bi bi-journal-text me-1"></i> Full history
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {billingAvailable && (
+                  <div className="ch-account">
+                    <div className="ch-account__item">
+                      <div className="ch-account__label">Total billed (all visits)</div>
+                      <div className="ch-account__value">{formatCurrency(accountBilled)}</div>
+                    </div>
+                    <div className="ch-account__item">
+                      <div className="ch-account__label">Total paid</div>
+                      <div className="ch-account__value">{formatCurrency(accountPaid)}</div>
+                    </div>
+                    <div className="ch-account__item">
+                      <div className="ch-account__label">Outstanding</div>
+                      <div className={`ch-account__value ${accountOutstanding > 0 ? "text-danger" : "text-success"}`}>
+                        {formatCurrency(accountOutstanding)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {historyLoading ? (
+                  <div className="text-sm text-muted">Loading consultation history...</div>
+                ) : historyError ? (
+                  <div className="empty-state">
+                    <div className="empty-state__icon">
+                      <i className="bi bi-lock"></i>
+                    </div>
+                    <h3 className="empty-state__title">Consultation history unavailable</h3>
+                    <p className="empty-state__desc">{historyError}</p>
+                  </div>
+                ) : consultations.length === 0 ? (
+                  <div className="empty-state">
+                    <div className="empty-state__icon">
+                      <i className="bi bi-journal-medical"></i>
+                    </div>
+                    <h3 className="empty-state__title">No consultations yet</h3>
+                    <p className="empty-state__desc">Consultations done for this patient will appear here.</p>
+                  </div>
+                ) : (
+                  consultations.map((c) => (
+                    <ConsultationHistoryItem
+                      key={c.id}
+                      consultation={c}
+                      invoices={invoices}
+                      billingAvailable={billingAvailable}
+                      open={historyView === "full" || openIds.includes(c.id)}
+                      onToggle={() => {
+                        // Clicking a row while in "Full history" switches back to summary with only that row closed
+                        if (historyView === "full") {
+                          setHistoryView("summary");
+                          setOpenIds(consultations.map((x) => x.id).filter((x) => x !== c.id));
+                        } else {
+                          toggleOpen(c.id);
+                        }
+                      }}
+                    />
+                  ))
+                )}
               </div>
             </div>
           )}

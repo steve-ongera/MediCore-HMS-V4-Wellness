@@ -492,13 +492,6 @@ export default function PatientList() {
             <i className="bi bi-person-vcard"></i>
           </Link>
           <Link
-            to={`/patients/${row.id}/visits`}
-            className="btn-icon-only"
-            title="View visits"
-          >
-            <i className="bi bi-eye"></i>
-          </Link>
-          <Link
             to={`/patients/${row.id}/edit`}
             className="btn-icon-only"
             title="Edit patient"
