@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   getPrescriptions, prepareDispense, getPendingCompletionDispenses, completeDispense, getDispenses,
-  markPrescriptionUnavailable, restorePrescriptionAvailability, updateMedicine,
+  markPrescriptionUnavailable, restorePrescriptionAvailability, updateMedicine, setMedicineStock,
 } from "../../services/api";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import Modal from "../../components/Modal";
@@ -239,6 +239,25 @@ export default function Pharmacy() {
     } finally { setBusyId(null); }
   };
 
+  // Correct this branch's stock of a medicine to the quantity the pharmacist
+  // actually counted (e.g. system says 9, shelf has 60). The backend records
+  // the change in the stock ledger (who / when / old -> new).
+  const saveStock = async (it, value) => {
+    setBusyId(it.id); setModalError("");
+    try {
+      await setMedicineStock(it.medicine, {
+        quantity: value,
+        reason: "Stock count during dispensing",
+        // Only used for Group Admins (branch-scoped users always use their own branch)
+        ...(it.branch ? { branch: it.branch } : {}),
+      });
+      await loadAll(true);
+    } catch (err) {
+      setModalError(err.message);
+      throw err; // keeps the inline editor open
+    } finally { setBusyId(null); }
+  };
+
   const closeModal = () => {
     if (submitting) return;
     setOpenKey(null); setSelected({}); setQty({}); setUnavail(null);
@@ -389,6 +408,10 @@ export default function Pharmacy() {
         .ph-price{display:flex;gap:6px;align-items:center}
         .ph-price-edit{display:flex;gap:4px;align-items:center}
         .ph-price-edit .ph-qty{width:88px}
+        .ph-stock-cell{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+        .ph-stock-edit{display:flex;flex-direction:column;gap:4px}
+        .ph-stock-edit__row{display:flex;gap:4px;align-items:center}
+        .ph-stock-edit .ph-qty{width:88px}
         @media (max-width:1100px){.ph-cards{grid-template-columns:repeat(2,1fr)}}
         @media (max-width:560px){.ph-cards{grid-template-columns:1fr}}
       `}</style>
@@ -598,8 +621,10 @@ export default function Pharmacy() {
                 <i className="bi bi-info-circle me-1" />
                 Check the <strong>unit price</strong> and <strong>total</strong> of each medicine. If the doctor agreed a
                 <strong> custom price</strong> for a line, it is shown here and used for billing. Otherwise, if a price is wrong, click the
-                pencil next to it to correct it before billing. Tick the medicines you have and prepare them together — the invoice
-                uses the price for the payment method chosen below. Stock is <strong>not</strong> deducted yet. Medicines you don't stock: use
+                pencil next to it to correct it before billing. If the <strong>stock</strong> shown is wrong (for example the system says 9 but you
+                counted 60), click the pencil next to the stock badge and enter the quantity you counted. Tick the medicines you have and prepare
+                them together — the invoice uses the price for the payment method chosen below. Stock is <strong>not</strong> deducted yet.
+                Medicines you don't stock: use
                 <strong> Not in stock</strong> — they are not billed, and the patient is advised to buy them at another pharmacy.
               </div>
             )}
@@ -627,6 +652,7 @@ export default function Pharmacy() {
                         onCheck={(v) => setSelected((s) => ({ ...s, [it.id]: v }))}
                         onQty={(v) => setQty((s) => ({ ...s, [it.id]: v }))}
                         onSavePrice={(v) => savePrice(it, v)}
+                        onSaveStock={(v) => saveStock(it, v)}
                         onEdit={() => setEditing(it)}
                         onUnavail={() => setUnavail({ id: it.id, reason: "Not in stock — please buy at another pharmacy." })}
                         onReason={(reason) => setUnavail((u) => ({ ...u, reason }))}
@@ -705,7 +731,7 @@ export default function Pharmacy() {
 }
 
 function PendingRow({
-  it, checked, disabled, qty, busy, unavail, onCheck, onQty, onSavePrice, onEdit, onUnavail, onReason,
+  it, checked, disabled, qty, busy, unavail, onCheck, onQty, onSavePrice, onSaveStock, onEdit, onUnavail, onReason,
   onCancelUnavail, onConfirmUnavail, onRestore,
 }) {
   const asking = unavail?.id === it.id;
@@ -718,11 +744,24 @@ function PendingRow({
   const [editingPrice, setEditingPrice] = useState(false);
   const [priceVal, setPriceVal] = useState("");
 
+  const [editingStock, setEditingStock] = useState(false);
+  const [stockVal, setStockVal] = useState("");
+
   const startEdit = () => { setPriceVal(String(unitPrice)); setEditingPrice(true); };
   const commit = async () => {
     const v = Number(priceVal);
     if (!(v > 0)) return;
     try { await onSavePrice(v); setEditingPrice(false); } catch { /* error is shown in the modal */ }
+  };
+
+  // Stock correction: the pharmacist types the quantity actually counted on the shelf.
+  const startStockEdit = () => { setStockVal(String(it.branch_stock ?? 0)); setEditingStock(true); };
+  const commitStock = async () => {
+    if (stockVal === "") return;
+    const v = Number(stockVal);
+    if (!Number.isInteger(v) || v < 0) return;
+    if (v === Number(it.branch_stock ?? 0)) { setEditingStock(false); return; } // nothing changed
+    try { await onSaveStock(v); setEditingStock(false); } catch { /* error is shown in the modal */ }
   };
 
   return (
@@ -767,9 +806,29 @@ function PendingRow({
         </td>
         <td className="ph-strong">{it.is_unavailable ? "—" : formatCurrency(total)}</td>
         <td>
-          {it.is_unavailable
-            ? <Pill tone="red">Not stocked — buy elsewhere</Pill>
-            : <StockBadge stock={it.branch_stock} qty={Number(qty)} />}
+          {it.is_unavailable ? (
+            <Pill tone="red">Not stocked — buy elsewhere</Pill>
+          ) : editingStock ? (
+            <div className="ph-stock-edit">
+              <div className="ph-muted">Quantity counted:</div>
+              <div className="ph-stock-edit__row">
+                <input className="ph-qty" type="number" min="0" step="1" autoFocus value={stockVal}
+                  onChange={(e) => setStockVal(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") commitStock(); if (e.key === "Escape") setEditingStock(false); }} />
+                <button className="ph-btn ph-btn--xs ph-btn--primary" disabled={busy} onClick={commitStock}>
+                  {busy ? "..." : "Save"}
+                </button>
+                <button className="ph-btn ph-btn--xs" disabled={busy} onClick={() => setEditingStock(false)}>✕</button>
+              </div>
+            </div>
+          ) : (
+            <div className="ph-stock-cell">
+              <StockBadge stock={it.branch_stock} qty={Number(qty)} />
+              <button className="ph-icon-btn" title="Update stock to the quantity you counted" onClick={startStockEdit}>
+                <i className="bi bi-pencil-square" />
+              </button>
+            </div>
+          )}
         </td>
         <td>
           <div className="ph-actions">
