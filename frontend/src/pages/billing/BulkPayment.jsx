@@ -6,8 +6,11 @@ import QRCode from "qrcode"; // npm install qrcode
 import { toast } from "../../context/ToastContext";
 import {
   getPatients,
+  getMe, // used to put the logged-in staff member's name on the bill
   getOutstandingInvoicesForPatient,
   createBulkPayment,
+  getBulkPayments,
+  amendBulkPayment,
   adjustInvoiceAmount,
   cancelInvoice,
   addInvoiceCharge,
@@ -121,36 +124,41 @@ const getImageBase64 = (url) =>
     img.onerror = () => resolve(null);
   });
 
-// bill = { billNumber, issuedAt, verifyCode, patient, lines, total }
-const buildBillPdf = async (bill) => {
+// "DOCTOR" -> "Doctor", "GROUP_ADMIN" -> "Group Admin"
+const prettyRole = (r) =>
+  (r || "")
+    .toString()
+    .toLowerCase()
+    .split("_")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+
+// bill = { billNumber, issuedAt, verifyCode, patient, lines, total, downloadedBy }
+// s    = scale factor (1 = normal, smaller = more compact)
+const drawBill = (bill, s, imgs) => {
+  const k = (n) => n * s; // scale helper for fonts / paddings / gaps
+
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 10;
   const year = new Date().getFullYear();
 
-  const qrText = [
-    "WELLNESS MEDICAL CLINIC - PATIENT BILL",
-    `Bill No: ${bill.billNumber}`,
-    `Patient: ${bill.patient.full_name}`,
-    `Hospital No: ${bill.patient.hospital_number}`,
-    `Invoices: ${bill.lines.map((l) => l.invoice_number).join(", ")}`,
-    `Total Outstanding: KES ${bill.total}`,
-    `Issued: ${bill.issuedAt.toISOString()}`,
-    `Code: ${bill.verifyCode}`,
-  ].join("\n");
+  // ---- Fixed positions of the bottom block (QR, stamp, signatures) ----
+  // The QR/stamp block shrinks with the scale too, which frees room for rows.
+  const footerLineY = pageHeight - 15;
+  const sigY = footerLineY - 12;
+  const qrSize = k(28);
+  const qrX = marginX;
+  const qrY = sigY - qrSize - Math.max(8, k(10));
+  // Tables must stop above the bottom block, otherwise they flow to page 2.
+  const tableBottomMargin = pageHeight - qrY + 3;
 
-  const [base64LogoLeft, base64LogoRight, base64Qr] = await Promise.all([
-    getImageBase64(BL_LOGOS.left),
-    getImageBase64(BL_LOGOS.right),
-    QRCode.toDataURL(qrText, { margin: 1, width: 300, errorCorrectionLevel: "M" }),
-  ]);
-
-  // --- Header: logo at the far LEFT, logo at the far RIGHT,
-  //     clinic details centred between them ---
+  // --- Header: logo far LEFT, logo far RIGHT, clinic details centred ---
   const LOGO_TOP = 6;
   const LOGO_MAX_H = 13;
-  const LOGO_MAX_W = 22; // kept narrow so the centred text never runs under a logo
+  const LOGO_MAX_W = 22;
 
   const drawLogo = (base64, side) => {
     if (!base64) return;
@@ -163,12 +171,12 @@ const buildBillPdf = async (bill) => {
       drawH = drawW / ratio;
     }
     const x = side === "left" ? marginX : pageWidth - marginX - drawW;
-    const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
+    const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2;
     doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
   };
 
-  drawLogo(base64LogoLeft, "left");
-  drawLogo(base64LogoRight, "right");
+  drawLogo(imgs.left, "left");
+  drawLogo(imgs.right, "right");
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(13);
@@ -211,22 +219,23 @@ const buildBillPdf = async (bill) => {
   doc.text(`Bill No: ${bill.billNumber}`, marginX, 36.5);
   doc.text(`Date: ${bill.issuedAt.toLocaleString("en-KE")}`, pageWidth - marginX, 36.5, { align: "right" });
 
-  // --- Patient info ---
+  // --- Patient info (includes who downloaded the bill) ---
   autoTable(doc, {
     startY: 39.5,
-    margin: { left: marginX, right: marginX },
+    margin: { left: marginX, right: marginX, bottom: tableBottomMargin },
     pageBreak: "avoid",
     body: [
       ["Patient", bill.patient.full_name || "N/A"],
       ["Hospital No", bill.patient.hospital_number || "N/A"],
       ["Phone", bill.patient.phone || "-"],
       ["Invoices Listed", `${bill.lines.length} invoice(s)`],
+      ["Bill Downloaded By", bill.downloadedBy || "-"],
     ],
     theme: "grid",
     styles: {
       font: "helvetica",
-      fontSize: 7.5,
-      cellPadding: 1.3,
+      fontSize: k(7.5),
+      cellPadding: k(1.3),
       lineColor: BL_BORDER,
       lineWidth: 0.2,
       textColor: BL_BLACK,
@@ -240,8 +249,8 @@ const buildBillPdf = async (bill) => {
 
   // --- Invoices table ---
   autoTable(doc, {
-    startY: doc.lastAutoTable.finalY + 3,
-    margin: { top: 14, left: marginX, right: marginX, bottom: 24 },
+    startY: doc.lastAutoTable.finalY + k(3),
+    margin: { top: 14, left: marginX, right: marginX, bottom: tableBottomMargin },
     head: [["Invoice #", "Service", "Type", "Date", "Balance"]],
     body: bill.lines.map((l) => [
       l.invoice_number || "-",
@@ -253,8 +262,8 @@ const buildBillPdf = async (bill) => {
     theme: "grid",
     styles: {
       font: "helvetica",
-      fontSize: 6.8,
-      cellPadding: 1,
+      fontSize: k(6.8),
+      cellPadding: k(1),
       overflow: "linebreak",
       textColor: BL_BLACK,
       lineColor: [191, 191, 191],
@@ -274,15 +283,15 @@ const buildBillPdf = async (bill) => {
 
   // --- Total outstanding ---
   autoTable(doc, {
-    startY: doc.lastAutoTable.finalY + 3,
-    margin: { left: pageWidth / 2 - 10, right: marginX },
+    startY: doc.lastAutoTable.finalY + k(3),
+    margin: { left: pageWidth / 2 - 10, right: marginX, bottom: tableBottomMargin },
     pageBreak: "avoid",
     body: [["Total Outstanding", formatCurrency(bill.total)]],
     theme: "grid",
     styles: {
       font: "helvetica",
-      fontSize: 8.5,
-      cellPadding: 1.3,
+      fontSize: k(8.5),
+      cellPadding: k(1.3),
       lineColor: BL_BORDER,
       lineWidth: 0.2,
       textColor: BL_BLACK,
@@ -293,8 +302,8 @@ const buildBillPdf = async (bill) => {
 
   // --- Discount / waiver request (filled by hand by the approving officer) ---
   autoTable(doc, {
-    startY: doc.lastAutoTable.finalY + 4,
-    margin: { left: marginX, right: marginX },
+    startY: doc.lastAutoTable.finalY + k(4),
+    margin: { left: marginX, right: marginX, bottom: tableBottomMargin },
     pageBreak: "avoid",
     head: [[{ content: "FOR OFFICIAL USE - DISCOUNT / WAIVER REQUEST", colSpan: 2 }]],
     body: [
@@ -305,8 +314,8 @@ const buildBillPdf = async (bill) => {
     theme: "grid",
     styles: {
       font: "helvetica",
-      fontSize: 7,
-      cellPadding: 2.2,
+      fontSize: k(7),
+      cellPadding: k(2.2),
       lineColor: BL_BORDER,
       lineWidth: 0.2,
       textColor: BL_BLACK,
@@ -316,15 +325,9 @@ const buildBillPdf = async (bill) => {
   });
 
   // --- Bottom block: QR + stamp, signatures ---
-  const footerLineY = pageHeight - 15;
-  const sigY = footerLineY - 12;
-  const qrSize = 28;
-  const qrX = marginX;
-  const qrY = sigY - qrSize - 10;
-
   if (doc.lastAutoTable.finalY > qrY - 3) doc.addPage();
 
-  doc.addImage(base64Qr, "PNG", qrX, qrY, qrSize, qrSize);
+  doc.addImage(imgs.qr, "PNG", qrX, qrY, qrSize, qrSize);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6);
   doc.setTextColor(110, 110, 110);
@@ -388,6 +391,346 @@ const buildBillPdf = async (bill) => {
   return doc;
 };
 
+// Builds the bill, shrinking step by step until everything sits on ONE page.
+// The ladder goes down to 0.42 (about 2.9pt text), so 1 page is kept even for long
+// bills. Only if it STILL doesn't fit (a really huge bill, which would be 3+
+// pages anyway) do we go back to a comfortable, readable size and let it flow.
+const BILL_FIT_SCALES = [1, 0.93, 0.86, 0.8, 0.74, 0.68, 0.62, 0.57, 0.52, 0.47, 0.42];
+const BILL_MULTIPAGE_SCALE = 0.8;
+
+const buildBillPdf = async (bill) => {
+  const qrText = [
+    "WELLNESS MEDICAL CLINIC - PATIENT BILL",
+    `Bill No: ${bill.billNumber}`,
+    `Patient: ${bill.patient.full_name}`,
+    `Hospital No: ${bill.patient.hospital_number}`,
+    `Invoices: ${bill.lines.map((l) => l.invoice_number).join(", ")}`,
+    `Total Outstanding: KES ${bill.total}`,
+    `Downloaded By: ${bill.downloadedBy || "-"}`,
+    `Issued: ${bill.issuedAt.toISOString()}`,
+    `Code: ${bill.verifyCode}`,
+  ].join("\n");
+
+  const [left, right, qr] = await Promise.all([
+    getImageBase64(BL_LOGOS.left),
+    getImageBase64(BL_LOGOS.right),
+    QRCode.toDataURL(qrText, { margin: 1, width: 300, errorCorrectionLevel: "M" }),
+  ]);
+  const imgs = { left, right, qr };
+
+  for (const s of BILL_FIT_SCALES) {
+    const doc = drawBill(bill, s, imgs);
+    if (doc.internal.getNumberOfPages() === 1) return doc;
+  }
+  // Too long for one page even at the smallest size -> multi-page, readable.
+  return drawBill(bill, BILL_MULTIPAGE_SCALE, imgs);
+};
+
+// ---------------------------------------------------------------------------
+// EDIT / CORRECT A PROCESSED BULK PAYMENT
+// Find a payment that was already processed (or open one straight from the
+// "Payment Processed" card), fix the figures, and save. The server reverses the
+// old allocation, applies the corrected one, and keeps a before/after audit
+// record with the reason, so every correction can be traced.
+// ---------------------------------------------------------------------------
+const toList = (data) => (Array.isArray(data) ? data : data?.results ?? []);
+const PAY_METHOD_LABEL = { CASH: "Cash", MPESA: "M-Pesa", CARD: "Card", INSURANCE: "Insurance" };
+
+function EditBulkPaymentModal({ initial, onClose, onSaved }) {
+  const [query, setQuery] = useState("");
+  const [payments, setPayments] = useState([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [bp, setBp] = useState(null); // the payment being corrected
+
+  const [amt, setAmt] = useState("");
+  const [disc, setDisc] = useState("");
+  const [wav, setWav] = useState("");
+  const [adjReason, setAdjReason] = useState("");
+  const [mth, setMth] = useState("CASH");
+  const [refNo, setRefNo] = useState("");
+  const [reason, setReason] = useState("");
+  const [sure, setSure] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+
+  const loadIntoForm = (p) => {
+    setBp(p);
+    setAmt(String(Number(p.total_amount) || 0));
+    setDisc(String(Number(p.discount_amount) || 0));
+    setWav(String(Number(p.waiver_amount) || 0));
+    setAdjReason(p.adjustment_reason || "");
+    setMth(p.method || "CASH");
+    setRefNo(p.reference_number || "");
+    setReason("");
+    setSure(false);
+    setErr("");
+  };
+
+  useEffect(() => {
+    if (initial) loadIntoForm(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Step 1: recent payments, or search by receipt no / patient / hospital no / reference.
+  useEffect(() => {
+    if (bp) return undefined;
+    let cancelled = false;
+    setLoadingList(true);
+    const timer = setTimeout(
+      async () => {
+        try {
+          const data = await getBulkPayments({ search: query.trim() || undefined, page_size: 25 });
+          if (!cancelled) setPayments(toList(data));
+        } catch (e) {
+          if (!cancelled) setErr(e.message || "Failed to load payments");
+        } finally {
+          if (!cancelled) setLoadingList(false);
+        }
+      },
+      query ? 300 : 0
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, bp]);
+
+  // ---- Figures -------------------------------------------------------------
+  const aN = round2(parseFloat(amt));
+  const dN = round2(parseFloat(disc));
+  const wN = round2(parseFloat(wav));
+  const origTotal = bp ? Number(bp.original_total) || 0 : 0;
+  const newRemaining = round2(origTotal - aN - dN - wN);
+  const hasAdj = dN > 0 || wN > 0;
+  const adjLocked = Boolean(bp && bp.approval_reference); // discount/waiver came from an approval
+
+  const changed =
+    bp &&
+    (aN !== round2(bp.total_amount) ||
+      dN !== round2(bp.discount_amount) ||
+      wN !== round2(bp.waiver_amount) ||
+      mth !== bp.method ||
+      (refNo || "").trim() !== (bp.reference_number || "").trim());
+
+  const handleSave = async () => {
+    setErr("");
+    if (aN < 0 || dN < 0 || wN < 0) return setErr("Amounts cannot be negative.");
+    if (aN + dN + wN <= 0) return setErr("Enter a payment amount, a discount, or a waiver.");
+    if (round2(aN + dN + wN) > origTotal)
+      return setErr(`Payment + discount + waiver (KES ${round2(aN + dN + wN)}) is more than the amount these invoices owed (KES ${origTotal}).`);
+    if (hasAdj && !adjReason.trim()) return setErr("Please give a reason for the discount / waiver.");
+    if (!changed) return setErr("Nothing has been changed.");
+    if (!reason.trim()) return setErr("Please give the reason for this correction.");
+    if (!sure) return setErr("Tick the box to confirm the corrected figures are right.");
+
+    setSaving(true);
+    try {
+      const updated = await amendBulkPayment(bp.id, {
+        amount: aN,
+        discount: dN,
+        waiver: wN,
+        adjustment_reason: hasAdj ? adjReason.trim() : "",
+        method: mth,
+        reference_number: refNo.trim(),
+        reason: reason.trim(),
+      });
+      onSaved(updated);
+    } catch (e) {
+      setErr(e.message || "Failed to correct the payment");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const compareRows = bp
+    ? [
+        ["Amount paid", formatCurrency(bp.total_amount), formatCurrency(aN)],
+        ["Discount", formatCurrency(bp.discount_amount), formatCurrency(dN)],
+        ["Waiver", formatCurrency(bp.waiver_amount), formatCurrency(wN)],
+        ["Method", PAY_METHOD_LABEL[bp.method] || bp.method, PAY_METHOD_LABEL[mth] || mth],
+        ["Reference", bp.reference_number || "-", refNo.trim() || "-"],
+        ["Balance still owed", formatCurrency(bp.balance_remaining), formatCurrency(Math.max(newRemaining, 0))],
+      ]
+    : [];
+
+  return (
+    <Modal
+      show
+      onClose={() => !saving && onClose()}
+      title={bp ? `Correct payment ${bp.receipt_number}` : "Edit a bulk payment"}
+      size="modal-md"
+      footer={
+        bp ? (
+          <>
+            {!initial && (
+              <button type="button" className="btn btn-secondary" onClick={() => { setBp(null); setErr(""); }} disabled={saving}>
+                Back
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving || !changed || !sure}>
+              {saving ? "Saving..." : "Save correction"}
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Close
+          </button>
+        )
+      }
+    >
+      {err && <div className="field-error" style={{ marginBottom: "var(--space-3)" }}>{err}</div>}
+
+      {!bp ? (
+        <>
+          <input
+            className="input"
+            placeholder="Search by receipt no, patient name, hospital no or reference..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            autoFocus
+          />
+          <div style={{ marginTop: "var(--space-3)" }}>
+            {loadingList ? (
+              <p className="text-sm text-muted">Loading payments...</p>
+            ) : payments.length === 0 ? (
+              <p className="text-sm text-muted">No payments found.</p>
+            ) : (
+              payments.map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "10px 0",
+                    borderBottom: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>
+                      <span className="cell-mono">{p.receipt_number}</span>
+                      {p.amended_at && <span className="text-sm text-muted" style={{ marginLeft: 6 }}>(corrected)</span>}
+                    </div>
+                    <div className="text-sm text-muted">
+                      {p.patient_name} &middot; {new Date(p.paid_at).toLocaleString("en-KE")} &middot; {PAY_METHOD_LABEL[p.method] || p.method}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <span className="cell-mono">{formatCurrency(p.total_amount)}</span>
+                    <button type="button" className="btn btn-outline-primary btn-sm" onClick={() => loadIntoForm(p)}>
+                      <i className="bi bi-pencil me-1"></i> Edit
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
+            <strong>{bp.patient_name}</strong> ({bp.hospital_number}) &middot; paid {new Date(bp.paid_at).toLocaleString("en-KE")}
+            <br />
+            Invoices: {(bp.lines || []).map((l) => l.invoice_number).join(", ") || "-"} &middot; owed at the time{" "}
+            {formatCurrency(origTotal)}
+          </div>
+
+          <div className="field">
+            <label className="field-label">Amount paid (KES) <span className="required">*</span></label>
+            <input
+              type="number" inputMode="decimal" className="input" min="0" step="0.01"
+              value={amt} onChange={(e) => { setAmt(e.target.value); setSure(false); }} onFocus={(e) => e.target.select()}
+            />
+          </div>
+
+          <div className="field-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label className="field-label">Discount</label>
+              <input
+                type="number" inputMode="decimal" className="input" min="0" step="0.01" disabled={adjLocked}
+                value={disc} onChange={(e) => { setDisc(e.target.value); setSure(false); }}
+              />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label className="field-label">Waiver</label>
+              <input
+                type="number" inputMode="decimal" className="input" min="0" step="0.01" disabled={adjLocked}
+                value={wav} onChange={(e) => { setWav(e.target.value); setSure(false); }}
+              />
+            </div>
+          </div>
+          {adjLocked && (
+            <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
+              <i className="bi bi-lock me-1"></i>
+              The discount / waiver on this payment came from approval {bp.approval_reference}, so it can't be edited here.
+            </div>
+          )}
+          {hasAdj && !adjLocked && (
+            <div className="field">
+              <label className="field-label">Reason for discount / waiver <span className="required">*</span></label>
+              <input className="input" maxLength={255} value={adjReason} onChange={(e) => setAdjReason(e.target.value)} />
+            </div>
+          )}
+
+          <div className="field-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label className="field-label">Payment method</label>
+              <select className="select" value={mth} onChange={(e) => { setMth(e.target.value); setSure(false); }}>
+                <option value="CASH">Cash</option>
+                <option value="MPESA">M-Pesa</option>
+                <option value="CARD">Card</option>
+                <option value="INSURANCE">Insurance</option>
+              </select>
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label className="field-label">Reference number</label>
+              <input className="input" value={refNo} onChange={(e) => { setRefNo(e.target.value); setSure(false); }} />
+            </div>
+          </div>
+
+          <div className="table-scroll" style={{ marginBottom: "var(--space-3)" }}>
+            <table className="data-table">
+              <thead>
+                <tr><th>What</th><th className="cell-numeric">Was</th><th className="cell-numeric">Now</th></tr>
+              </thead>
+              <tbody>
+                {compareRows.map(([label, was, now]) => (
+                  <tr key={label} style={was !== now ? { fontWeight: 600 } : undefined}>
+                    <td>{label}</td>
+                    <td className="cell-numeric">{was}</td>
+                    <td className="cell-numeric">{now}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="field">
+            <label className="field-label">Reason for the correction <span className="required">*</span></label>
+            <input
+              className="input" maxLength={255}
+              placeholder="e.g. Wrong amount typed / paid by M-Pesa not cash"
+              value={reason} onChange={(e) => setReason(e.target.value)}
+            />
+          </div>
+
+          <label className="flex items-center gap-2" style={{ cursor: "pointer", marginBottom: 0 }}>
+            <input
+              type="checkbox" className="checkbox" style={{ width: "auto", margin: 0 }}
+              checked={sure} onChange={(e) => { setSure(e.target.checked); setErr(""); }}
+            />
+            <span className="text-sm">I confirm the corrected figures above are right and match what the patient paid.</span>
+          </label>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 export default function BulkPayment() {
   const navigate = useNavigate();
 
@@ -407,6 +750,17 @@ export default function BulkPayment() {
   const [submitting, setSubmitting] = useState(false);
   const [downloadingBill, setDownloadingBill] = useState(false);
   const [error, setError] = useState("");
+
+  // Confirmation step: the cashier must re-type the amount actually received
+  // and tick the checkbox before the payment is really processed.
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [receivedInput, setReceivedInput] = useState("");
+  const [confirmChecked, setConfirmChecked] = useState(false);
+  const [confirmError, setConfirmError] = useState("");
+
+  // "Edit a bulk payment" window (correct a payment that was already processed).
+  const [editPayOpen, setEditPayOpen] = useState(false);
+  const [editPayTarget, setEditPayTarget] = useState(null);
   const [result, setResult] = useState(null);
 
   // Discount / waiver already APPROVED by a doctor / accountant / admin for this
@@ -534,7 +888,19 @@ export default function BulkPayment() {
       const verifyCode = checksum(
         [billNumber, selectedPatient.id, total, issuedAt.toISOString(), ...lines.map((l) => `${l.invoice_number}:${l.balance}`)].join("|")
       );
-      const doc = await buildBillPdf({ billNumber, issuedAt, verifyCode, patient: selectedPatient, lines, total });
+
+      // Who is downloading this bill (the logged-in staff member)?
+      let downloadedBy = "";
+      try {
+        const me = await getMe();
+        const name = me.full_name || `${me.first_name || ""} ${me.last_name || ""}`.trim() || me.username;
+        const role = prettyRole(me.role);
+        downloadedBy = role ? `${name} (${role})` : name;
+      } catch {
+        downloadedBy = ""; // never block the download if this lookup fails
+      }
+
+      const doc = await buildBillPdf({ billNumber, issuedAt, verifyCode, patient: selectedPatient, lines, total, downloadedBy });
       doc.save(`Bill_${billNumber}.pdf`);
     } catch (err) {
       console.error("Bill error:", err);
@@ -657,7 +1023,19 @@ export default function BulkPayment() {
     }
   };
 
-  const handleSubmit = async (e) => {
+  // A processed payment was corrected: show the corrected receipt data and refresh balances.
+  const handlePaymentAmended = async (updated) => {
+    setEditPayOpen(false);
+    setEditPayTarget(null);
+    setResult(updated);
+    toast.success(`Payment ${updated.receipt_number} corrected`);
+    if (selectedPatient && String(selectedPatient.id) === String(updated.patient)) {
+      try { await refreshInvoices(selectedPatient.id); } catch { /* the page still shows the corrected receipt */ }
+    }
+  };
+
+  // Step A: validate the form, then ask for confirmation (nothing is saved yet).
+  const handleSubmit = (e) => {
     e.preventDefault();
     setError("");
     if (selectedInvoiceIds.length === 0) {
@@ -682,6 +1060,29 @@ export default function BulkPayment() {
       setError("Please give a reason for the discount / waiver.");
       return;
     }
+    setReceivedInput("");
+    setConfirmChecked(false);
+    setConfirmError("");
+    setConfirmOpen(true);
+  };
+
+  // Does the amount the cashier typed in the modal match what is being recorded?
+  const receivedNum = round2(parseFloat(receivedInput));
+  const receivedMatches = receivedInput.trim() !== "" && receivedNum === amountNum;
+
+  // Step B: the real payment, only reachable from the confirmation modal.
+  const processPayment = async () => {
+    if (!receivedMatches) {
+      setConfirmError(
+        `The amount you entered (KES ${receivedNum}) does not match the payment being recorded (KES ${amountNum}). Correct one of them.`
+      );
+      return;
+    }
+    if (!confirmChecked) {
+      setConfirmError("Tick the box to confirm the payment has been received.");
+      return;
+    }
+    setConfirmError("");
     setSubmitting(true);
     try {
       const payment = await createBulkPayment({
@@ -696,12 +1097,17 @@ export default function BulkPayment() {
         apply_approvals: approvalApplied && (discountNum > 0 || waiverNum > 0),
       });
       setResult(payment);
+      setConfirmOpen(false);
       const refreshed = await getOutstandingInvoicesForPatient(selectedPatient.id);
       setInvoices(refreshed.invoices);
       setApprovals(refreshed.adjustment_approvals || []);
       setSelectedInvoiceIds([]);
       resetPaymentFields();
-    } catch (err) { setError(err.message); } finally { setSubmitting(false); }
+    } catch (err) {
+      setConfirmError(err.message || "Failed to process the payment");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const editPaid = editInv ? Number(editInv.amount_paid) || 0 : 0;
@@ -715,6 +1121,12 @@ export default function BulkPayment() {
           <p className="page-subtitle">Pay in full or in installments, with discounts and waivers</p>
         </div>
         <div className="page-header__actions">
+          <button
+            className="btn btn-outline-primary"
+            onClick={() => { setEditPayTarget(null); setEditPayOpen(true); }}
+          >
+            <i className="bi bi-pencil-square me-1"></i> Edit a Payment
+          </button>
           <button className="btn btn-secondary" onClick={() => navigate("/billing/payments")}>
             <i className="bi bi-arrow-left  me-1"></i> Back to Payments
           </button>
@@ -1162,7 +1574,7 @@ export default function BulkPayment() {
           <div className="card-header">
             <h5 className="card-title">
               <i className="bi bi-check-circle  me-1" style={{ color: "var(--success-strong)" }}></i>
-              Payment Processed Successfully
+              {result.amended_at ? "Payment Corrected Successfully" : "Payment Processed Successfully"}
             </h5>
           </div>
           <div className="card-body">
@@ -1238,6 +1650,13 @@ export default function BulkPayment() {
               </button>
               <button
                 type="button"
+                className="btn btn-outline-primary"
+                onClick={() => { setEditPayTarget(result); setEditPayOpen(true); }}
+              >
+                <i className="bi bi-pencil-square me-1"></i> Edit / Correct Payment
+              </button>
+              <button
+                type="button"
                 className="btn btn-primary"
                 onClick={() => navigate(`/billing/bulk-payment/${result.id}/receipt`)}
               >
@@ -1247,6 +1666,108 @@ export default function BulkPayment() {
           </div>
         </div>
       )}
+
+      {/* ---- Edit / correct a processed bulk payment ---- */}
+      {editPayOpen && (
+        <EditBulkPaymentModal
+          initial={editPayTarget}
+          onClose={() => { setEditPayOpen(false); setEditPayTarget(null); }}
+          onSaved={handlePaymentAmended}
+        />
+      )}
+
+      {/* ---- Confirm payment (must be confirmed before anything is saved) ---- */}
+      <Modal
+        show={confirmOpen}
+        onClose={() => !submitting && setConfirmOpen(false)}
+        title="Confirm payment received"
+        size="modal-md"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setConfirmOpen(false)} disabled={submitting}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={processPayment}
+              disabled={submitting || !receivedMatches || !confirmChecked}
+            >
+              {submitting ? "Processing..." : "Confirm & Process Payment"}
+            </button>
+          </>
+        }
+      >
+        {confirmError && <div className="field-error" style={{ marginBottom: "var(--space-3)" }}>{confirmError}</div>}
+
+        <div className="text-sm text-muted" style={{ marginBottom: "var(--space-3)" }}>
+          Do not process until the patient has actually paid. Patient: <strong>{selectedPatient?.full_name}</strong>
+        </div>
+
+        <div className="info-grid" style={{ marginBottom: "var(--space-3)" }}>
+          <div className="info-item">
+            <div className="info-item__label">Selected balance</div>
+            <div className="info-item__value">{formatCurrency(selectedTotal)}</div>
+          </div>
+          {discountNum > 0 && (
+            <div className="info-item">
+              <div className="info-item__label">Discount</div>
+              <div className="info-item__value">{formatCurrency(discountNum)}</div>
+            </div>
+          )}
+          {waiverNum > 0 && (
+            <div className="info-item">
+              <div className="info-item__label">Waiver</div>
+              <div className="info-item__value">{formatCurrency(waiverNum)}</div>
+            </div>
+          )}
+          <div className="info-item">
+            <div className="info-item__label">Payment to record</div>
+            <div className="info-item__value font-bold">{formatCurrency(amountNum)}</div>
+          </div>
+          <div className="info-item">
+            <div className="info-item__label">Method</div>
+            <div className="info-item__value">{method}{referenceNumber ? ` · ${referenceNumber}` : ""}</div>
+          </div>
+          <div className="info-item">
+            <div className="info-item__label">Balance still owed after</div>
+            <div className="info-item__value">{formatCurrency(Math.max(remainingAfter, 0))}</div>
+          </div>
+        </div>
+
+        <div className="field">
+          <label className="field-label">How much has the patient paid? (KES) <span className="required">*</span></label>
+          <input
+            type="number"
+            inputMode="decimal"
+            className="input"
+            min="0"
+            step="0.01"
+            placeholder={amountNum > 0 ? "Type the amount received" : "0 (fully waived / discounted)"}
+            value={receivedInput}
+            onChange={(e) => { setReceivedInput(e.target.value); setConfirmError(""); }}
+            autoFocus
+          />
+          {receivedInput.trim() !== "" && !receivedMatches && (
+            <div className="text-sm text-danger" style={{ marginTop: "var(--space-1)" }}>
+              Does not match the payment being recorded ({formatCurrency(amountNum)}).
+            </div>
+          )}
+        </div>
+
+        <label className="flex items-center gap-2" style={{ cursor: "pointer", marginBottom: 0 }}>
+          <input
+            type="checkbox"
+            className="checkbox"
+            style={{ width: "auto", margin: 0 }}
+            checked={confirmChecked}
+            onChange={(e) => { setConfirmChecked(e.target.checked); setConfirmError(""); }}
+          />
+          <span className="text-sm">
+            I confirm the payment of {formatCurrency(receivedNum || 0)} has been received and is correct.
+          </span>
+        </label>
+      </Modal>
 
       {/* ---- Edit invoice amount ---- */}
       <Modal

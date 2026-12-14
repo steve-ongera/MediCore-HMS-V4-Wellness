@@ -98,25 +98,33 @@ class MedicationOrderSerializer(serializers.ModelSerializer):
     is_currently_due = serializers.BooleanField(read_only=True)
     next_due_at = serializers.DateTimeField(read_only=True)
     last_administered_at = serializers.DateTimeField(read_only=True)
- 
-    # NEW - amount is per dose (billed on every administration)
+
     unit_price = serializers.DecimalField(source="medicine.unit_price", max_digits=12, decimal_places=2, read_only=True)
+    # Writable: PATCH {"line_amount": 100} sets a custom total PER DOSE for the whole line,
+    # PATCH {"line_amount": null} goes back to unit price x quantity.
+    line_amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"),
+        required=False, allow_null=True,
+    )
     total_amount = serializers.SerializerMethodField()
     has_administrations = serializers.SerializerMethodField()
     is_locked = serializers.SerializerMethodField()
- 
+
     def get_total_amount(self, obj):
+        """Custom per-dose amount if one was set, otherwise list price x quantity."""
+        if obj.line_amount is not None:
+            return str(obj.line_amount)
         return str(obj.medicine.unit_price * obj.quantity)
- 
+
     def get_has_administrations(self, obj):
         # .all() so a prefetch_related("administrations") is reused (no extra query)
         return len(obj.administrations.all()) > 0
- 
+
     def get_is_locked(self, obj):
         # An inpatient order can be adjusted while it is active; only a
         # discontinued order is frozen.
         return not obj.is_active
- 
+
     class Meta:
         model = MedicationOrder
         fields = [
@@ -124,7 +132,7 @@ class MedicationOrderSerializer(serializers.ModelSerializer):
             "dosage", "route", "frequency", "quantity", "start_date", "end_date",
             "is_active", "ordered_by", "ordered_by_name", "ordered_by_role",
             "is_currently_due", "next_due_at", "last_administered_at",
-            "unit_price", "total_amount", "has_administrations", "is_locked",   # NEW
+            "unit_price", "line_amount", "total_amount", "has_administrations", "is_locked",
         ]
         read_only_fields = ["id", "start_date", "ordered_by"]
 
@@ -173,17 +181,23 @@ class AddAdmissionDiagnosisSerializer(serializers.Serializer):
 class InpatientProcedureSerializer(serializers.ModelSerializer):
     procedure_name = serializers.CharField(source="procedure.name", read_only=True)
     procedure_price = serializers.DecimalField(source="procedure.price", max_digits=10, decimal_places=2, read_only=True)
+    amount = serializers.SerializerMethodField()
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True, default=None)
     ordered_by_name = serializers.CharField(source="ordered_by.get_full_name", read_only=True)
     performed_by_name = serializers.CharField(source="performed_by.get_full_name", read_only=True)
 
     class Meta:
         model = InpatientProcedure
         fields = [
-            "id", "admission", "procedure", "procedure_name", "procedure_price", "status", "notes",
-            "ordered_by", "ordered_by_name", "performed_by", "performed_by_name",
-            "invoice", "ordered_at", "completed_at",
+            "id", "admission", "procedure", "procedure_name", "procedure_price", "amount",
+            "status", "notes", "ordered_by", "ordered_by_name", "performed_by", "performed_by_name",
+            "invoice", "invoice_status", "ordered_at", "completed_at",
         ]
         read_only_fields = ["id", "ordered_by", "invoice", "ordered_at", "completed_at"]
+
+    def get_amount(self, obj):
+        """What the patient is actually billed: the invoice amount, falling back to the list price."""
+        return str(obj.invoice.amount) if obj.invoice_id else str(obj.procedure.price)
 
 
 class AdmissionSerializer(serializers.ModelSerializer):

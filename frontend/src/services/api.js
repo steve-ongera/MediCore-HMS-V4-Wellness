@@ -588,6 +588,7 @@ export const getOutstandingInvoicesForPatient = (patientId) =>
 export const createBulkPayment = (payload) => unwrap(client.post("/bulk-payments/", payload));
 export const getBulkPaymentReceipt = (id) => unwrap(client.get(`/bulk-payments/${id}/receipt/`));
 export const getBulkPayments = (params) => unwrap(client.get(`/bulk-payments/${qs(params)}`));
+export const amendBulkPayment = (id, payload) => unwrap(client.post(`/bulk-payments/${id}/amend/`, payload));
 
 // Bill adjustments (discounts / waivers) and cancellations
 export const getBillAdjustmentPatientSummary = (patientId) =>
@@ -1310,6 +1311,7 @@ export const cancelInvoice = (id, payload) => unwrap(client.post(`/invoices/${id
 export const adjustEmergencyLabOrderAmount = (id, payload) => unwrap(client.post(`/emergency-lab-orders/${id}/adjust-amount/`, payload));
 export const cancelEmergencyProcedure = (id) => unwrap(client.post(`/emergency-procedures/${id}/cancel/`));
 export const getStaffRevenueToday = () => unwrap(client.get("/staff-revenue/today/"));
+export const cancelInpatientProcedure = (id) => unwrap(client.post(`/inpatient-procedures/${id}/cancel/`));
 
 
 // Export the configured axios instance for the rare case a component needs a raw call

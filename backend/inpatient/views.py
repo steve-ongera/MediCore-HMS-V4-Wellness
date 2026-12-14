@@ -18,6 +18,7 @@ from api.models import (
     Consultation, ConsultationStatus, LabOrder, LabOrderStatus, RadiologyOrder, RadiologyOrderStatus,
     LabTestCatalog, RadiologyTestCatalog,  ICD10Code
 )
+from api.views import BaseModelViewSet, OutOfStockError, cancel_invoice_for_removal
 from rest_framework.exceptions import ValidationError, APIException, NotFound
 from api.permissions import (
     HasRole, IsReceptionist, IsCashierOrAccountant, IsNurse, IsDoctor, ReadOnlyOrSuperAdmin, IsITSupportOrSuperAdmin,IsFrontOfficeStaff
@@ -283,16 +284,20 @@ class AdmissionViewSet(BaseModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        # Admission has no branch field of its own — derived through
-        # visit.branch, same pattern as EmergencyVisit/QueueEntry. Applied
-        # here (not just list) so it covers active/retrieve/billing/
-        # discharge/transfer-bed/order-lab/order-radiology/order-procedure
-        # via get_object() too — a user can't view or act on another
-        # branch's admission even by guessing the ID.
+        # Admission has no branch field of its own, so it is derived through
+        # visit.branch. Applied here so it covers every detail action too.
         from branches.permissions import get_accessible_branch_ids
         accessible = get_accessible_branch_ids(self.request.user)
         if accessible is not None:  # None = GROUP_ADMIN/superuser, sees every branch
             qs = qs.filter(visit__branch_id__in=accessible)
+
+        # The detail serializer nests procedures and medication orders. Load them
+        # up front so a stay with many rows costs a fixed number of queries.
+        if self.action not in ("list", "active"):
+            qs = qs.prefetch_related(
+                "procedures__procedure", "procedures__invoice",
+                "medication_orders__medicine", "medication_orders__administrations",
+            )
         return qs
 
     def get_serializer_class(self):
@@ -334,16 +339,11 @@ class AdmissionViewSet(BaseModelViewSet):
                 expected_discharge_date=data.get("expected_discharge_date"),
             )
             # The post_save signal already calls ensure_admission_visit if no
-            # visit was supplied — this is now a safe no-op confirming it.
+            # visit was supplied; this is a safe no-op confirming it.
             ensure_admission_visit(admission)
 
-            # Only stamp branch when WE created a fresh Visit (no explicit
-            # visit was passed in). ensure_admission_visit() always creates
-            # a brand-new Visit in that case — never reuses one — so this
-            # can never clobber a Visit's branch that was set correctly
-            # elsewhere. If an explicit visit WAS passed, it already has
-            # whatever branch it was created with (e.g. from ED) — respected
-            # as-is, not overwritten.
+            # Only stamp branch when WE created a fresh Visit. If an explicit
+            # visit was passed in (e.g. from ED) it keeps its own branch.
             if not explicit_visit:
                 from branches.permissions import get_accessible_branch_ids
                 accessible = get_accessible_branch_ids(request.user)
@@ -419,10 +419,9 @@ class AdmissionViewSet(BaseModelViewSet):
     @action(detail=True, methods=["get"], url_path="billing")
     def billing(self, request, pk=None):
         """
-        Consolidated bill for this admission. Self-healing runs on every
-        lookup (not just when visit is entirely missing) — this catches
-        invoices that were created before their admission had a visit, such
-        as the first-day bed charge raised at admission time.
+        Consolidated bill for this admission. Self-healing runs on every lookup.
+        Cancelled ("deleted") invoices are excluded so they neither show up
+        nor count towards the totals.
         """
         admission = self.get_object()
 
@@ -430,7 +429,11 @@ class AdmissionViewSet(BaseModelViewSet):
             ensure_admission_visit(admission)
             backfill_orphaned_invoices(admission)
 
-        invoices = Invoice.objects.filter(visit=admission.visit).order_by("created_at")
+        invoices = (
+            Invoice.objects.filter(visit=admission.visit)
+            .exclude(status="CANCELLED")
+            .order_by("created_at")
+        )
 
         breakdown = {}
         grand_total = 0
@@ -541,13 +544,10 @@ class AdmissionViewSet(BaseModelViewSet):
 
         return Response(InpatientProcedureSerializer(proc).data, status=status.HTTP_201_CREATED)
 
-
-
     @action(detail=True, methods=["post"], url_path="add-diagnosis")
     def add_diagnosis(self, request, pk=None):
+        # No "admission closed" check: diagnoses can be corrected after discharge.
         admission = self.get_object()
-        if admission.status != AdmissionStatus.ADMITTED:
-            raise ValidationError({"detail": "Admission is already closed."})
 
         serializer = AddAdmissionDiagnosisSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -578,9 +578,8 @@ class AdmissionViewSet(BaseModelViewSet):
 
     @action(detail=True, methods=["delete"], url_path=r"diagnoses/(?P<diagnosis_id>[^/.]+)")
     def remove_diagnosis(self, request, pk=None, diagnosis_id=None):
+        # No "admission closed" check: diagnoses can be corrected after discharge.
         admission = self.get_object()
-        if admission.status != AdmissionStatus.ADMITTED:
-            raise ValidationError({"detail": "Admission is already closed."})
 
         diagnosis = admission.diagnoses.filter(pk=diagnosis_id).first()
         if not diagnosis:
@@ -702,7 +701,7 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
     ).all()
     serializer_class = MedicationAdministrationSerializer
     filterset_fields = ["medication_order", "status"]
- 
+
     def get_queryset(self):
         qs = super().get_queryset()
         from branches.permissions import get_accessible_branch_ids
@@ -710,12 +709,12 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
         if accessible is not None:
             qs = qs.filter(medication_order__admission__visit__branch_id__in=accessible)
         return qs
- 
+
     def perform_create(self, serializer):
         order = serializer.validated_data["medication_order"]
         status_value = serializer.validated_data.get("status", AdministrationStatus.GIVEN)
         admission = order.admission
- 
+
         # The queryset above is branch-scoped, but the order arrives as an id in
         # the payload, so enforce the same scope here: you cannot record a dose
         # against another branch's admission by guessing its order id.
@@ -725,32 +724,32 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
             order_branch_id = admission.visit.branch_id if admission.visit_id else None
             if order_branch_id not in accessible:
                 raise PermissionDenied("This medication order belongs to a different branch.")
- 
+
         # A discontinued order (the DC button, or an edit-then-discontinue) must
         # not keep being given or billed.
         if not order.is_active:
             raise ValidationError({"detail": "This medication order was discontinued. Create a new order to give it again."})
- 
+
         if admission.status != AdmissionStatus.ADMITTED:
             raise ValidationError({"detail": "This admission is already closed. Doses can no longer be recorded."})
- 
+
         if status_value == AdministrationStatus.GIVEN and not order.is_currently_due:
             raise ValidationError({
                 "detail": f"This dose was already given at {order.last_administered_at:%H:%M} and is not due again until {order.next_due_at:%H:%M}."
             })
- 
+
         # MISSED / REFUSED / HELD: record only - no stock movement, no billing.
         if status_value != AdministrationStatus.GIVEN:
             serializer.save(administered_by=self.request.user)
             return
- 
+
         # Read the order's CURRENT medicine and quantity. Doctors can now edit
         # these while the order is active, so a dose always uses the latest
         # values; doses already given keep the invoice they were billed with.
         medicine = order.medicine
         quantity = order.quantity
         admission_branch_id = admission.visit.branch_id if admission.visit_id else None
- 
+
         # Without a branch we can't know which stock to draw from, so say so
         # instead of reporting a misleading "out of stock".
         if admission_branch_id is None:
@@ -758,9 +757,9 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
                 "This admission's visit has no branch set, so stock cannot be located. "
                 "Ask an administrator to assign the branch."
             )
- 
+
         today = timezone.localdate()
- 
+
         with transaction.atomic():
             # Unexpired stock at the admitting branch only, FEFO (earliest expiry first).
             # select_for_update locks the rows so two nurses can't draw the same stock
@@ -775,9 +774,9 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
                 )
                 .order_by("expiry_date")
             )
- 
+
             batch = next((b for b in branch_batches if b.quantity_remaining >= quantity), None)
- 
+
             if batch is None:
                 available = sum(b.quantity_remaining for b in branch_batches)
                 if available == 0:
@@ -789,24 +788,27 @@ class MedicationAdministrationViewSet(BaseModelViewSet):
                     f"({available} in total across batches at this branch). "
                     f"Receive the stock as one batch or reduce the order quantity."
                 )
- 
+
             admin_record = serializer.save(administered_by=self.request.user, batch=batch)
- 
+
             batch.quantity_remaining -= quantity
             batch.save(update_fields=["quantity_remaining"])
- 
+
             StockTransaction.objects.create(
                 medicine=medicine, batch=batch, transaction_type=StockTransactionType.STOCK_OUT,
                 quantity=quantity, reason=f"Inpatient administration - {admission.admission_number}",
                 performed_by=self.request.user,
             )
- 
+
+            # A custom agreed amount per dose wins over the list price.
+            amount = order.line_amount if order.line_amount is not None else medicine.unit_price * quantity
+
             invoice = Invoice.objects.create(
                 patient=admission.patient,
                 visit=admission.visit,
                 source_type=InvoiceSourceType.PHARMACY,
                 description=f"Inpatient Medication - {medicine.name} x{quantity} ({admission.admission_number})",
-                amount=medicine.unit_price * quantity,
+                amount=amount,
             )
             admin_record.invoice = invoice
             admin_record.save(update_fields=["invoice"])
@@ -900,7 +902,7 @@ class ProcedureCatalogViewSet(BaseModelViewSet):
 
 
 class InpatientProcedureViewSet(BaseModelViewSet):
-    queryset = InpatientProcedure.objects.select_related("procedure", "admission").all()
+    queryset = InpatientProcedure.objects.select_related("procedure", "admission", "invoice").all()
     serializer_class = InpatientProcedureSerializer
     filterset_fields = ["admission", "status"]
     pagination_class = None
@@ -908,12 +910,30 @@ class InpatientProcedureViewSet(BaseModelViewSet):
     @action(detail=True, methods=["post"], url_path="complete")
     def complete(self, request, pk=None):
         proc = self.get_object()
+        if proc.status != ProcedureStatus.ORDERED:
+            raise ValidationError({"detail": "Only ordered procedures can be marked complete."})
         proc.status = ProcedureStatus.COMPLETED
         proc.performed_by = request.user
         proc.completed_at = timezone.now()
         proc.save(update_fields=["status", "performed_by", "completed_at"])
         return Response(InpatientProcedureSerializer(proc).data)
 
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        """
+        POST /inpatient-procedures/{id}/cancel/
+        Cancels a procedure that has not been done yet and its invoice. Refused if the
+        patient has already paid something towards it (refund first).
+        """
+        proc = self.get_object()
+        if proc.status != ProcedureStatus.ORDERED:
+            raise ValidationError({"detail": "Only procedures that haven't been done yet can be cancelled."})
+        with transaction.atomic():
+            if proc.invoice_id and proc.invoice.status != "CANCELLED":
+                cancel_invoice_for_removal(proc.invoice)
+            proc.status = ProcedureStatus.CANCELLED
+            proc.save(update_fields=["status"])
+        return Response(InpatientProcedureSerializer(proc).data)
 
 # ---------------------------------------------------------------------------
 # Bed / ward billing

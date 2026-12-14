@@ -5,6 +5,7 @@ import re
 from datetime import timedelta
 from django.utils import timezone
 from api.models import BaseModel, User, Patient, Visit, Invoice, Medicine, ICD10Code, Role
+from decimal import Decimal
 
 
 # ---------------------------------------------------------------------------
@@ -239,6 +240,11 @@ class MedicationOrder(BaseModel):
     route = models.CharField(max_length=20, choices=MedicationRoute.choices, default=MedicationRoute.ORAL)
     frequency = models.CharField(max_length=100)
     quantity = models.PositiveIntegerField(default=1)
+    line_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0.01"))],
+        help_text="Agreed total per dose. Overrides unit price x quantity when set.",
+    )
     start_date = models.DateTimeField(auto_now_add=True)
     end_date = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)

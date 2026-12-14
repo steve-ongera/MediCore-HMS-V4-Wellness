@@ -1108,6 +1108,7 @@ class OTCSaleItem(BaseModel):
 # ---------------------------------------------------------------------------
 # Bulk payments
 # ---------------------------------------------------------------------------
+
 class BulkPayment(BaseModel):
     """
     Wraps multiple Payment rows created in a single bulk-payment transaction,
@@ -1117,7 +1118,7 @@ class BulkPayment(BaseModel):
     still shows on that invoice's own history, and still supports its own
     individual receipt exactly as before. This model is purely an
     aggregation wrapper for the combined view.
-
+ 
     Installments, discounts and waivers
     -----------------------------------
     total_amount       -> money actually received in THIS transaction (cash/M-Pesa/card).
@@ -1127,8 +1128,13 @@ class BulkPayment(BaseModel):
     adjustment_reason  -> mandatory whenever a discount or waiver is given.
     balance_remaining  -> what is STILL owed on the selected invoices afterwards
                           (non-zero = an installment; the rest is paid later).
+ 
+    Corrections
+    -----------
+    amended_at         -> set when the payment was corrected after it was processed.
+                          The full before/after history lives in BulkPaymentAmendment.
     """
-
+ 
     receipt_number = models.CharField(max_length=30, unique=True, editable=False)  # auto-generated in save()
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="bulk_payments")
     total_amount = models.DecimalField(max_digits=12, decimal_places=2)
@@ -1141,23 +1147,28 @@ class BulkPayment(BaseModel):
     cashier = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="bulk_payments_processed")
     qr_code = models.ImageField(upload_to="receipts/bulk_qr/", null=True, blank=True)
     paid_at = models.DateTimeField(auto_now_add=True)
-
+ 
     # Discount / waiver / installment tracking (see class docstring)
     original_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     waiver_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     adjustment_reason = models.CharField(max_length=255, blank=True)
     balance_remaining = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-
+ 
     approval = models.ForeignKey(
         "BillAdjustmentApproval", null=True, blank=True, on_delete=models.SET_NULL, related_name="bulk_payments",
         help_text="The doctor/admin approval this payment's discount/waiver was taken from, if any.",
     )
-
+ 
+    amended_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text="Set when the payment was corrected after it was processed. See BulkPaymentAmendment for the history.",
+    )
+ 
     class Meta:
         db_table = "bulk_payments"
         ordering = ["-paid_at"]
-
+ 
     def save(self, *args, **kwargs):
         """Auto-generate a receipt number like BULK-YYYYMMDD-XXXXXX on first save."""
         if not self.receipt_number:
@@ -1165,27 +1176,46 @@ class BulkPayment(BaseModel):
             from django.utils import timezone
             self.receipt_number = f"BULK-{timezone.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
         super().save(*args, **kwargs)
-
+ 
     def __str__(self):
         return f"{self.receipt_number} - {self.patient.full_name} (KES {self.total_amount})"
-
-
+ 
+ 
 class BulkPaymentLine(BaseModel):
     """One row per underlying Payment created as part of a BulkPayment — links the wrapper to the real Payment rows."""
-
+ 
     bulk_payment = models.ForeignKey(BulkPayment, on_delete=models.CASCADE, related_name="lines")
     invoice = models.ForeignKey(Invoice, on_delete=models.PROTECT, related_name="bulk_payment_lines")
     payment = models.OneToOneField(Payment, on_delete=models.CASCADE, related_name="bulk_payment_line")
     amount_applied = models.DecimalField(max_digits=12, decimal_places=2)
     discount_applied = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     waiver_applied = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-
+ 
     class Meta:
         db_table = "bulk_payment_lines"
-
+ 
     def __str__(self):
         return f"{self.invoice.invoice_number} - KES {self.amount_applied}"
-
+ 
+ 
+class BulkPaymentAmendment(BaseModel):
+    """
+    One row per correction made to a processed bulk payment:
+    who corrected it, why, and a before / after snapshot of the figures.
+    """
+ 
+    bulk_payment = models.ForeignKey(BulkPayment, on_delete=models.CASCADE, related_name="amendments")
+    amended_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name="bulk_payment_amendments")
+    reason = models.CharField(max_length=255)
+    before = models.JSONField(default=dict, blank=True)  # snapshot before the correction
+    after = models.JSONField(default=dict, blank=True)   # snapshot after the correction
+ 
+    class Meta:
+        db_table = "bulk_payment_amendments"
+        ordering = ["-created_at"]
+ 
+    def __str__(self):
+        return f"{self.bulk_payment.receipt_number} corrected by {self.amended_by}"
 
 # ---------------------------------------------------------------------------
 # Module settings

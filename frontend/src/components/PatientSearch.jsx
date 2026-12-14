@@ -23,6 +23,10 @@
 //   makes the patient exactly that age today is generated, so the payload still
 //   carries a normal `dob` and the backend is unchanged.
 //
+// SAME NAME, DIFFERENT PEOPLE
+//   Each result shows the patient's age next to the hospital number (also in
+//   the duplicate warning), so two patients with the same name can be told apart.
+//
 // Props
 //   onSelect(patient)  called when the user picks a patient           (required)
 //   onClear()          called when the user edits the text after a selection
@@ -108,6 +112,16 @@ const ageFromDob = (dob) => {
   const diff = t.getMonth() + 1 - m;
   if (diff < 0 || (diff === 0 && t.getDate() < d)) age -= 1;
   return age;
+};
+
+// Short age label for search results, so patients with the same name can be
+// told apart. The backend already sends `age` (whole years) on every result.
+const formatAge = (age) => {
+  if (age === null || age === undefined || age === "") return "";
+  const n = Number(age);
+  if (Number.isNaN(n) || n < 0) return "";
+  if (n < 1) return "<1 yr";
+  return `${n} ${n === 1 ? "yr" : "yrs"}`;
 };
 
 // Random DOB that makes the person exactly `age` today.
@@ -478,6 +492,7 @@ function PatientAddModal({ initialName, onClose, onCreated, onUseExisting }) {
                   <div style={nameStyle}>{p.full_name}</div>
                   <div style={contactLineStyle}>
                     {p.hospital_number}
+                    {formatAge(p.age) ? ` · ${formatAge(p.age)}` : ""}
                     {p.phone ? ` · ${p.phone}` : ""}
                     {p.home_branch_name ? ` · ${p.home_branch_name}` : ""}
                   </div>
@@ -903,6 +918,11 @@ export default function PatientSearch({
                         {p.full_name}
                       </span>
                       <span style={idChipStyle}>{p.hospital_number}</span>
+                      {formatAge(p.age) && (
+                        <span style={idChipStyle} title="Age">
+                          {formatAge(p.age)}
+                        </span>
+                      )}
                     </div>
                     <div
                       style={{

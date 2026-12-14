@@ -65,16 +65,19 @@ const LAB_BADGE = {
 // ---------------------------------------------------------------------------
 // Billing edit / add / delete modal state
 // ---------------------------------------------------------------------------
-// Shared "Edit amount" modal (medication line / lab order / any invoice)
+// Shared "Edit amount" modal (medication line / lab order / procedure / any invoice)
 const EMPTY_AMOUNT_EDIT = {
   open: false,
-  kind: null, // "med" | "lab" | "invoice"
+  kind: null, // "med" | "lab" | "procedure" | "invoice"
   item: null,
   label: "",
   amount: "",
   description: "",
   reason: "",
 };
+// Kinds that must give a reason (they go through the generic invoice endpoint)
+const REASON_REQUIRED = ["invoice", "procedure"];
+
 // "Add charge" and "Delete charge" modals
 const EMPTY_CHARGE = { open: false, description: "", amount: "", source_type: "EMERGENCY", reason: "" };
 const EMPTY_DELETE = { open: false, bill: null, target: null, reason: "" };
@@ -416,17 +419,24 @@ export default function EmergencyVisitDetail() {
   };
 
   // -------------------------------------------------------------------------
-  // EDIT AMOUNT — one modal for a medication line, a lab order, or any invoice.
-  // Whatever is typed is saved to the database and the bill follows it.
+  // EDIT AMOUNT — one modal for a medication line, a lab order, a procedure,
+  // or any invoice. Whatever is typed is saved and the bill follows it.
   // -------------------------------------------------------------------------
   const openAmountEdit = (kind, item) => {
     const labels = {
       med: item.medicine_name,
       lab: item.test_name,
+      procedure: item.procedure_name,
       invoice: item.invoice_number,
     };
     const current =
-      kind === "med" ? item.total_amount : kind === "lab" ? item.amount ?? item.test_price : item.amount;
+      kind === "med"
+        ? item.total_amount
+        : kind === "lab"
+        ? item.amount ?? item.test_price
+        : kind === "procedure"
+        ? item.amount ?? item.procedure_price
+        : item.amount;
     setAmountEdit({
       open: true,
       kind,
@@ -449,7 +459,7 @@ export default function EmergencyVisitDetail() {
       flashError("Enter an amount greater than 0");
       return;
     }
-    if (kind === "invoice" && !reason.trim()) {
+    if (REASON_REQUIRED.includes(kind) && !reason.trim()) {
       flashError("Enter a reason for the change");
       return;
     }
@@ -459,6 +469,9 @@ export default function EmergencyVisitDetail() {
         await updateEmergencyMedicationOrder(item.id, { line_amount: useListPrice ? null : amt });
       } else if (kind === "lab") {
         await adjustEmergencyLabOrderAmount(item.id, { amount: amt, reason: reason.trim() });
+      } else if (kind === "procedure") {
+        // A procedure's charge is its invoice, so adjust that invoice directly.
+        await adjustInvoiceAmount(item.invoice, { amount: amt, reason: reason.trim() });
       } else {
         await adjustInvoiceAmount(item.id, {
           amount: amt,
@@ -621,12 +634,6 @@ export default function EmergencyVisitDetail() {
     } catch (err) {
       flashError(err.message);
     }
-  };
-
-  const goToBillingPayment = () => {
-    const unpaidInvoice = billing?.invoices?.find((inv) => Number(inv.balance) > 0);
-    if (unpaidInvoice) navigate(`/billing/payments?invoice=${unpaidInvoice.id}`);
-    else navigate("/billing/payments");
   };
 
   const hasOutstandingBalance = Number(billing?.balance || 0) > 0;
@@ -1689,38 +1696,56 @@ export default function EmergencyVisitDetail() {
                     </div>
                   ) : (
                     <div className="rx-list ed-scroll">
-                      {proceduresList.map((p) => (
-                        <div key={p.id} className="rx-item">
-                          <div>
-                            <div className="rx-item__name">{p.procedure_name}</div>
-                            <div className="rx-item__detail">{p.notes || "—"}</div>
-                          </div>
-                          <div className="flex gap-2 align-items-center">
-                            <span
-                              className={`badge ${
-                                p.status === "ORDERED"
-                                  ? "badge-warning"
-                                  : p.status === "IN_PROGRESS"
-                                  ? "badge-info"
-                                  : p.status === "CANCELLED"
-                                  ? "badge-neutral"
-                                  : "badge-success"
-                              }`}
-                            >
-                              <span className="badge-dot"></span>
-                              {p.status}
-                            </span>
-                            {isActive && p.status === "ORDERED" && (
-                              <button
-                                className="btn btn-success btn-sm"
-                                onClick={() => handleCompleteProcedure(p.id)}
+                      {proceduresList.map((p) => {
+                        const cancelled = p.status === "CANCELLED";
+                        return (
+                          <div key={p.id} className="rx-item">
+                            <div style={{ minWidth: 0 }}>
+                              <div className="rx-item__name">{p.procedure_name}</div>
+                              <div className="rx-item__detail">
+                                {p.notes || "—"} • {formatCurrency(p.amount ?? p.procedure_price)}
+                                {p.invoice_status && p.invoice_status !== "PAID" && (
+                                  <span className="text-muted"> • {p.invoice_status}</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex gap-2 align-items-center">
+                              <span
+                                className={`badge ${
+                                  p.status === "ORDERED"
+                                    ? "badge-warning"
+                                    : p.status === "IN_PROGRESS"
+                                    ? "badge-info"
+                                    : cancelled
+                                    ? "badge-neutral"
+                                    : "badge-success"
+                                }`}
                               >
-                                <i className="bi bi-check me-1"></i> Complete
-                              </button>
-                            )}
+                                <span className="badge-dot"></span>
+                                {p.status}
+                              </span>
+                              {p.invoice && !cancelled && p.invoice_status !== "CANCELLED" && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  title="Edit billed amount"
+                                  onClick={() => openAmountEdit("procedure", p)}
+                                >
+                                  <i className="bi bi-cash-coin"></i>
+                                </button>
+                              )}
+                              {isActive && p.status === "ORDERED" && (
+                                <button
+                                  className="btn btn-success btn-sm"
+                                  onClick={() => handleCompleteProcedure(p.id)}
+                                >
+                                  <i className="bi bi-check me-1"></i> Complete
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </>
@@ -1848,7 +1873,7 @@ export default function EmergencyVisitDetail() {
                               <span className="badge-dot"></span>
                               {o.status}
                             </span>
-                            {o.invoice && o.status !== "CANCELLED" && (
+                            {o.invoice && o.status !== "CANCELLED" && o.invoice_status !== "CANCELLED" && (
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
@@ -2077,7 +2102,6 @@ export default function EmergencyVisitDetail() {
                         >
                           <i className="bi bi-cash-stack me-1"></i> Bulk Payment / Installments
                         </button>
-                        
                       </div>
                     </>
                   )}
@@ -2214,7 +2238,7 @@ export default function EmergencyVisitDetail() {
         }}
       />
 
-      {/* Edit amount modal (medication line / lab order / any invoice) */}
+      {/* Edit amount modal (medication line / lab order / procedure / any invoice) */}
       <Modal
         show={amountEdit.open}
         onClose={() => {
@@ -2240,7 +2264,11 @@ export default function EmergencyVisitDetail() {
               type="button"
               className="btn btn-primary"
               onClick={() => saveAmountEdit(false)}
-              disabled={saving || !amountEdit.amount || (amountEdit.kind === "invoice" && !amountEdit.reason.trim())}
+              disabled={
+                saving ||
+                !amountEdit.amount ||
+                (REASON_REQUIRED.includes(amountEdit.kind) && !amountEdit.reason.trim())
+              }
             >
               {saving ? <span className="spinner-border spinner-border-sm" /> : "Save amount"}
             </button>
@@ -2286,7 +2314,7 @@ export default function EmergencyVisitDetail() {
         {amountEdit.kind !== "med" && (
           <div className="field mb-0">
             <label className="field-label" htmlFor="ed_edit_reason">
-              Reason {amountEdit.kind === "invoice" ? <span className="required">*</span> : "(optional)"}
+              Reason {REASON_REQUIRED.includes(amountEdit.kind) ? <span className="required">*</span> : "(optional)"}
             </label>
             <input
               id="ed_edit_reason"

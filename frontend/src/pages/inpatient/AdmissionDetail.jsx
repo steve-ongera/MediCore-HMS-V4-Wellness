@@ -13,23 +13,63 @@ import {
   createNursingNote,
   saveInpatientVitals,
   discontinueMedicationOrder,
+  updateMedicationOrder,
   recordMedicationAdministration,
   getRadiologyTestCatalog,
   orderLabForAdmission,
   orderRadiologyForAdmission,
   orderProcedureForAdmission,
   completeProcedure,
+  cancelInpatientProcedure,
   addAdmissionDiagnosis,
   removeAdmissionDiagnosis,
+  addInvoiceCharge,
+  adjustInvoiceAmount,
+  cancelInvoice,
+  adjustLabOrderAmount,
+  adjustRadiologyOrderAmount,
+  deleteLabOrder,
+  deleteRadiologyOrder,
 } from "../../services/api";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
 import medicoreLogo from "../../assets/logo.png";
 // To use a different image on the right, import it here, e.g.:
 // import clinicLogo from "../../assets/clinic-logo.png";
+import { toast } from "../../context/ToastContext.jsx";
+import Modal from "../../components/Modal";
 import PrescriptionModal from "../../components/PrescriptionModal";
 import LabTestSearch from "../../components/LabTestSearch";
 import InpatientProcedureSearch from "../../components/InpatientProcedureSearch";
 import DiagnosisSearch from "../../components/DiagnosisSearch";
+
+// ---------------------------------------------------------------------------
+// Billing edit / add / delete modal state
+// ---------------------------------------------------------------------------
+// Shared "Edit amount" modal (medication / lab / radiology / procedure / any invoice)
+const EMPTY_AMOUNT_EDIT = {
+  open: false,
+  kind: null, // "med" | "lab" | "radiology" | "procedure" | "invoice"
+  item: null,
+  label: "",
+  amount: "",
+  description: "",
+  reason: "",
+};
+// Kinds that MUST give a reason (they go through the generic invoice endpoint)
+const REASON_REQUIRED = ["invoice", "procedure"];
+
+const EMPTY_CHARGE = { open: false, description: "", amount: "", source_type: "INPATIENT", reason: "" };
+const EMPTY_DELETE = { open: false, bill: null, target: null, reason: "" };
+const CHARGE_TYPES = [
+  { value: "INPATIENT", label: "Inpatient" },
+  { value: "PROCEDURE", label: "Procedure" },
+  { value: "LAB", label: "Laboratory" },
+  { value: "RADIOLOGY", label: "Radiology" },
+  { value: "PHARMACY", label: "Pharmacy" },
+  { value: "CONSULTATION", label: "Consultation" },
+  { value: "EMERGENCY", label: "Emergency" },
+  { value: "MCH", label: "Maternal & Child Health" },
+];
 
 // ---------------------------------------------------------------------------
 // REPORT PDF — EDIT THESE: clinic details shown on the report header/footer
@@ -148,6 +188,12 @@ export default function AdmissionDetail() {
   const [diagNotes, setDiagNotes] = useState("");
 
   const [generatingPdf, setGeneratingPdf] = useState(false);
+
+  // --- Billing modals ------------------------------------------------------
+  const [saving, setSaving] = useState(false);
+  const [amountEdit, setAmountEdit] = useState(EMPTY_AMOUNT_EDIT);
+  const [chargeModal, setChargeModal] = useState(EMPTY_CHARGE);
+  const [deleteModal, setDeleteModal] = useState(EMPTY_DELETE);
 
   useEffect(() => {
     loadAdmission();
@@ -416,6 +462,173 @@ export default function AdmissionDetail() {
       navigate(`/billing/payments?invoice=${unpaidInvoice.id}`);
     } else {
       navigate("/billing/payments");
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // EDIT AMOUNT — one modal for a medication line, lab, radiology, procedure
+  // or any invoice. Whatever is typed is saved and the bill follows it.
+  // -------------------------------------------------------------------------
+  const openAmountEdit = (kind, item) => {
+    const labels = {
+      med: item.medicine_name,
+      lab: item.test_name,
+      radiology: item.test_name,
+      procedure: item.procedure_name,
+      invoice: item.invoice_number,
+    };
+    const current =
+      kind === "med"
+        ? item.total_amount
+        : kind === "lab" || kind === "radiology"
+        ? item.amount ?? item.test_price
+        : kind === "procedure"
+        ? item.amount ?? item.procedure_price
+        : item.amount;
+    setAmountEdit({
+      open: true,
+      kind,
+      item,
+      label: labels[kind],
+      amount: String(current ?? ""),
+      description: kind === "invoice" ? item.description || "" : "",
+      reason: "",
+    });
+  };
+
+  const closeAmountEdit = () => setAmountEdit(EMPTY_AMOUNT_EDIT);
+
+  // useListPrice=true (medication only) clears the custom amount so the
+  // normal unit price x quantity applies again.
+  const saveAmountEdit = async (useListPrice = false) => {
+    const { kind, item, amount, description, reason } = amountEdit;
+    const amt = parseFloat(amount);
+    if (!useListPrice && (!amt || amt <= 0)) {
+      toast.error("Enter an amount greater than 0");
+      return;
+    }
+    if (REASON_REQUIRED.includes(kind) && !reason.trim()) {
+      toast.error("Enter a reason for the change");
+      return;
+    }
+    setSaving(true);
+    try {
+      if (kind === "med") {
+        await updateMedicationOrder(item.id, { line_amount: useListPrice ? null : amt });
+      } else if (kind === "lab") {
+        await adjustLabOrderAmount(item.id, { amount: amt, reason: reason.trim() });
+      } else if (kind === "radiology") {
+        await adjustRadiologyOrderAmount(item.id, { amount: amt, reason: reason.trim() });
+      } else if (kind === "procedure") {
+        // A procedure's charge is its invoice, so adjust that invoice directly.
+        const inv = (billing?.invoices || []).find((b) => String(b.id) === String(item.invoice));
+        await adjustInvoiceAmount(item.invoice, {
+          amount: amt,
+          description: inv?.description,
+          reason: reason.trim(),
+        });
+      } else {
+        await adjustInvoiceAmount(item.id, {
+          amount: amt,
+          description: description.trim() || item.description,
+          reason: reason.trim(),
+        });
+      }
+      toast.success("Amount updated");
+      closeAmountEdit();
+      loadAdmission();
+      loadBilling();
+    } catch (err) {
+      toast.error(err.message || "Failed to update amount");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // ADD CHARGE — raise any invoice on this admission's visit
+  // -------------------------------------------------------------------------
+  const closeChargeModal = () => setChargeModal(EMPTY_CHARGE);
+
+  const saveCharge = async () => {
+    const amt = parseFloat(chargeModal.amount);
+    if (!chargeModal.description.trim()) {
+      toast.error("Enter a description");
+      return;
+    }
+    if (!amt || amt <= 0) {
+      toast.error("Enter an amount greater than 0");
+      return;
+    }
+    if (!chargeModal.reason.trim()) {
+      toast.error("Enter a reason for adding this charge");
+      return;
+    }
+    setSaving(true);
+    try {
+      // The billing lookup links a visit to the admission if it has none yet,
+      // so re-read the admission when the cached copy has no visit.
+      let visit = admission.visit;
+      if (!visit) {
+        const fresh = await getAdmission(id);
+        visit = fresh.visit;
+      }
+      if (!visit) {
+        toast.error("This admission has no visit yet. Open the Billing tab once, then try again.");
+        return;
+      }
+      await addInvoiceCharge({
+        patient: admission.patient,
+        visit,
+        description: `${chargeModal.description.trim()} (${admission.admission_number})`,
+        amount: amt,
+        source_type: chargeModal.source_type,
+        reason: chargeModal.reason.trim(),
+      });
+      toast.success("Charge added to the bill");
+      closeChargeModal();
+      loadAdmission();
+      loadBilling();
+    } catch (err) {
+      toast.error(err.message || "Failed to add charge");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // DELETE CHARGE — a lab / radiology / not-yet-done procedure charge is
+  // removed together with its order (nothing left orphaned); any other invoice
+  // is cancelled with a reason. Refused by the server if money was paid.
+  // -------------------------------------------------------------------------
+  const closeDeleteModal = () => setDeleteModal(EMPTY_DELETE);
+
+  const confirmDelete = async () => {
+    const { bill, target, reason } = deleteModal;
+    const isPlainInvoice = !target || target.kind === "invoice";
+    if (isPlainInvoice && !reason.trim()) {
+      toast.error("Enter a reason for deleting this charge");
+      return;
+    }
+    setSaving(true);
+    try {
+      if (target?.kind === "lab") {
+        await deleteLabOrder(target.item.id);
+      } else if (target?.kind === "radiology") {
+        await deleteRadiologyOrder(target.item.id);
+      } else if (target?.kind === "procedure") {
+        await cancelInpatientProcedure(target.item.id);
+      } else {
+        await cancelInvoice(bill.id, { reason: reason.trim() });
+      }
+      toast.success("Charge deleted");
+      closeDeleteModal();
+    } catch (err) {
+      toast.error(err.message || "Failed to delete charge");
+    } finally {
+      setSaving(false);
+      loadAdmission();
+      loadBilling();
     }
   };
 
@@ -733,16 +946,18 @@ export default function AdmissionDetail() {
 
     renderTableSection(
       "7. Medication Orders",
-      ["Medicine", "Dosage", "Route", "Frequency", "Qty", "Status"],
+      ["Medicine", "Dosage", "Route", "Frequency", "Qty", "Per dose", "Status"],
       (admissionData.medication_orders || []).map((m) => [
         m.medicine_name || "—",
         m.dosage || "—",
         m.route || "—",
         m.frequency || "—",
         m.quantity ?? "—",
+        formatCurrency(m.total_amount || 0),
         m.is_active ? "Active" : "Discontinued",
       ]),
-      "No medication orders."
+      "No medication orders.",
+      { 5: { halign: "right" } }
     );
 
     renderTableSection(
@@ -750,7 +965,7 @@ export default function AdmissionDetail() {
       ["Test", "Price", "Status", "Ordered", "Result"],
       (admissionData.lab_orders || []).map((o) => [
         o.test_name || "—",
-        formatCurrency(o.test_price || 0),
+        formatCurrency(o.amount ?? o.test_price ?? 0),
         o.status || "—",
         formatDateTime(o.ordered_at),
         o.result?.result_text || (o.result ? "See file" : "Pending"),
@@ -764,7 +979,7 @@ export default function AdmissionDetail() {
       ["Test", "Price", "Status", "Ordered"],
       (admissionData.radiology_orders || []).map((o) => [
         o.test_name || "—",
-        formatCurrency(o.test_price || 0),
+        formatCurrency(o.amount ?? o.test_price ?? 0),
         o.status || "—",
         formatDateTime(o.ordered_at),
       ]),
@@ -777,7 +992,7 @@ export default function AdmissionDetail() {
       ["Procedure", "Price", "Notes", "Status", "Ordered"],
       (admissionData.procedures || []).map((p) => [
         p.procedure_name || "—",
-        formatCurrency(p.procedure_price || 0),
+        formatCurrency(p.amount ?? p.procedure_price ?? 0),
         p.notes || "—",
         p.status || "—",
         formatDateTime(p.ordered_at),
@@ -930,7 +1145,12 @@ export default function AdmissionDetail() {
 
   if (!admission) return null;
 
+  // isActive = patient is still on the ward. Only Give dose, Discharge and
+  // Transfer Bed need this.
   const isActive = admission.status === "ADMITTED";
+  // canEdit = records, orders, diagnoses, procedures and charges can be added or
+  // corrected at any time, including after discharge.
+  const canEdit = true;
   const hasOutstandingBalance = Number(billing?.balance || 0) > 0;
 
   const diagnosesList = admission.diagnoses || [];
@@ -945,6 +1165,28 @@ export default function AdmissionDetail() {
   const transfersCount = (admission.bed_transfers || []).length;
   const clinicalCount =
     diagnosesCount + roundsCount + nursingCount + vitalsCount + labCount + radCount;
+
+  // Finds the lab / radiology order or not-yet-done procedure an invoice
+  // belongs to, so deleting the charge removes that order too. Anything else
+  // (bed charges, medication, manual charges, completed procedures) is a plain
+  // invoice that is cancelled with a reason.
+  const deleteTargetFor = (bill) => {
+    const same = (a) => a != null && String(a) === String(bill.id);
+    const lab = (admission.lab_orders || []).find((o) => same(o.invoice));
+    if (lab) return { kind: "lab", item: lab };
+    const rad = (admission.radiology_orders || []).find((o) => same(o.invoice));
+    if (rad) return { kind: "radiology", item: rad };
+    const proc = (admission.procedures || []).find((p) => same(p.invoice) && p.status === "ORDERED");
+    if (proc) return { kind: "procedure", item: proc };
+    return { kind: "invoice", item: bill };
+  };
+
+  const deleteNeedsReason = !deleteModal.target || deleteModal.target.kind === "invoice";
+  const deleteKindLabel = {
+    lab: "lab order",
+    radiology: "radiology order",
+    procedure: "procedure",
+  };
 
   const getStatusBadge = (status) => {
     const statusMap = {
@@ -1115,6 +1357,22 @@ export default function AdmissionDetail() {
             <div className="text-danger">
               <i className="bi bi-exclamation-circle me-1"></i> {error}
             </div>
+          </div>
+        </div>
+      )}
+
+      {!isActive && (
+        <div
+          className="card"
+          style={{
+            marginBottom: "var(--space-4)",
+            borderColor: "var(--warning)",
+            background: "var(--warning-soft)",
+          }}
+        >
+          <div className="card-body text-warning">
+            <i className="bi bi-info-circle me-1"></i>
+            This patient was discharged. You can still correct records, diagnoses, orders and billing.
           </div>
         </div>
       )}
@@ -1519,7 +1777,7 @@ export default function AdmissionDetail() {
 
                   {clinicalSub === "diagnosis" && (
                     <>
-                      {isActive && (
+                      {canEdit && (
                         <form onSubmit={handleAddDiagnosis} style={{ marginBottom: "var(--space-4)" }}>
                           {/* Click to browse every ICD-10 code, type to search, or add a missing one */}
                           <DiagnosisSearch
@@ -1591,7 +1849,7 @@ export default function AdmissionDetail() {
                                   {new Date(d.diagnosed_at).toLocaleString()}
                                 </div>
                               </div>
-                              {isActive && (
+                              {canEdit && (
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
@@ -1609,7 +1867,7 @@ export default function AdmissionDetail() {
 
                   {clinicalSub === "rounds" && (
                     <>
-                      {isActive && (
+                      {canEdit && (
                         <form onSubmit={handleAddWardRound} style={{ marginBottom: "var(--space-4)" }}>
                           <div className="field">
                             <label className="field-label">Notes</label>
@@ -1668,7 +1926,7 @@ export default function AdmissionDetail() {
 
                   {clinicalSub === "nursing" && (
                     <>
-                      {isActive && (
+                      {canEdit && (
                         <form onSubmit={handleAddNursingNote} style={{ marginBottom: "var(--space-4)" }}>
                           <div className="field-row">
                             <div className="field">
@@ -1727,7 +1985,7 @@ export default function AdmissionDetail() {
 
                   {clinicalSub === "vitals" && (
                     <>
-                      {isActive && (
+                      {canEdit && (
                         <form onSubmit={handleSaveVitals} style={{ marginBottom: "var(--space-4)" }}>
                           <div className="field">
                             <label className="field-label">Shift</label>
@@ -1876,7 +2134,7 @@ export default function AdmissionDetail() {
 
                   {clinicalSub === "lab" && (
                     <>
-                      {isActive && (
+                      {canEdit && (
                         <form onSubmit={handleOrderLab} style={{ marginBottom: "var(--space-4)" }}>
                           <div
                             className="field-row"
@@ -1925,13 +2183,14 @@ export default function AdmissionDetail() {
                                 <th>Status</th>
                                 <th>Ordered</th>
                                 <th>Result</th>
+                                <th className="cell-actions"></th>
                               </tr>
                             </thead>
                             <tbody>
                               {(admission.lab_orders || []).map((o) => (
                                 <tr key={o.id}>
                                   <td className="cell-primary">{o.test_name}</td>
-                                  <td className="cell-numeric">KES {o.test_price}</td>
+                                  <td className="cell-numeric">{formatCurrency(o.amount ?? o.test_price)}</td>
                                   <td>
                                     <span className={`badge ${getStatusBadge(o.status)}`}>
                                       <span className="badge-dot"></span>
@@ -1959,6 +2218,18 @@ export default function AdmissionDetail() {
                                       <span className="text-sm text-muted">Pending</span>
                                     )}
                                   </td>
+                                  <td className="cell-actions">
+                                    {o.invoice && o.status !== "CANCELLED" && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary btn-sm"
+                                        title="Edit billed amount"
+                                        onClick={() => openAmountEdit("lab", o)}
+                                      >
+                                        <i className="bi bi-cash-coin"></i>
+                                      </button>
+                                    )}
+                                  </td>
                                 </tr>
                               ))}
                             </tbody>
@@ -1970,7 +2241,7 @@ export default function AdmissionDetail() {
 
                   {clinicalSub === "radiology" && (
                     <>
-                      {isActive && (
+                      {canEdit && (
                         <form onSubmit={handleOrderRadiology} style={{ marginBottom: "var(--space-4)" }}>
                           <div className="field-row">
                             <div className="field" style={{ flex: 1 }}>
@@ -2017,13 +2288,14 @@ export default function AdmissionDetail() {
                                 <th className="cell-numeric">Price</th>
                                 <th>Status</th>
                                 <th>Ordered</th>
+                                <th className="cell-actions"></th>
                               </tr>
                             </thead>
                             <tbody>
                               {(admission.radiology_orders || []).map((o) => (
                                 <tr key={o.id}>
                                   <td className="cell-primary">{o.test_name}</td>
-                                  <td className="cell-numeric">KES {o.test_price}</td>
+                                  <td className="cell-numeric">{formatCurrency(o.amount ?? o.test_price)}</td>
                                   <td>
                                     <span className={`badge ${getStatusBadge(o.status)}`}>
                                       <span className="badge-dot"></span>
@@ -2031,6 +2303,18 @@ export default function AdmissionDetail() {
                                     </span>
                                   </td>
                                   <td>{new Date(o.ordered_at).toLocaleString()}</td>
+                                  <td className="cell-actions">
+                                    {o.invoice && o.status !== "CANCELLED" && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-secondary btn-sm"
+                                        title="Edit billed amount"
+                                        onClick={() => openAmountEdit("radiology", o)}
+                                      >
+                                        <i className="bi bi-cash-coin"></i>
+                                      </button>
+                                    )}
+                                  </td>
                                 </tr>
                               ))}
                             </tbody>
@@ -2045,7 +2329,7 @@ export default function AdmissionDetail() {
               {/* ---------------- MEDICATIONS (main tab) ---------------- */}
               {currentTab === "medications" && (
                 <>
-                  {isActive && (
+                  {canEdit && (
                     <div style={{ marginBottom: "var(--space-4)" }}>
                       <button type="button" className="btn btn-primary" onClick={openNewMedOrder}>
                         <i className="bi bi-plus-circle me-1"></i> Add Medication Order
@@ -2067,21 +2351,34 @@ export default function AdmissionDetail() {
                             <div className="rx-item__name">{m.medicine_name}</div>
                             <div className="rx-item__detail">
                               {m.dosage} • {m.route} • {m.frequency} • Qty: {m.quantity}
-                              {m.unit_price != null && <> • {formatCurrency(m.unit_price)} each</>}
+                              {m.line_amount != null ? (
+                                <> • custom price</>
+                              ) : (
+                                m.unit_price != null && <> • {formatCurrency(m.unit_price)} each</>
+                              )}
                             </div>
                           </div>
                           <div className="flex gap-2 align-items-center">
                             <strong title="Per dose - billed each time a dose is given">
                               {formatCurrency(m.total_amount || 0)}
                             </strong>
+                            {m.line_amount != null && <span className="badge badge-warning">Custom</span>}
                             <span
                               className={`badge ${m.is_active ? "badge-success" : "badge-neutral"}`}
                             >
                               <span className="badge-dot"></span>
                               {m.is_active ? "Active" : "Discontinued"}
                             </span>
-                            {isActive && m.is_active && (
+                            {canEdit && m.is_active && (
                               <>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  title="Edit amount"
+                                  onClick={() => openAmountEdit("med", m)}
+                                >
+                                  <i className="bi bi-cash-coin"></i>
+                                </button>
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
@@ -2090,19 +2387,23 @@ export default function AdmissionDetail() {
                                 >
                                   <i className="bi bi-pencil"></i>
                                 </button>
-                                <button
-                                  className="btn btn-success btn-sm"
-                                  onClick={() => handleAdministerMed(m.id)}
-                                >
-                                  <i className="bi bi-check me-1"></i> Give
-                                </button>
-                                <button
-                                  className="btn btn-danger-outline btn-sm"
-                                  onClick={() => handleDiscontinueMed(m.id)}
-                                >
-                                  <i className="bi bi-x me-1"></i> DC
-                                </button>
                               </>
+                            )}
+                            {isActive && m.is_active && (
+                              <button
+                                className="btn btn-success btn-sm"
+                                onClick={() => handleAdministerMed(m.id)}
+                              >
+                                <i className="bi bi-check me-1"></i> Give
+                              </button>
+                            )}
+                            {canEdit && m.is_active && (
+                              <button
+                                className="btn btn-danger-outline btn-sm"
+                                onClick={() => handleDiscontinueMed(m.id)}
+                              >
+                                <i className="bi bi-x me-1"></i> DC
+                              </button>
                             )}
                           </div>
                         </div>
@@ -2115,7 +2416,7 @@ export default function AdmissionDetail() {
               {/* ---------------- PROCEDURES (main tab) ---------------- */}
               {currentTab === "procedures" && (
                 <>
-                  {isActive && (
+                  {canEdit && (
                     <form onSubmit={handleOrderProcedure} style={{ marginBottom: "var(--space-4)" }}>
                       <div
                         className="field-row"
@@ -2181,7 +2482,7 @@ export default function AdmissionDetail() {
                           {(admission.procedures || []).map((p) => (
                             <tr key={p.id}>
                               <td className="cell-primary">{p.procedure_name}</td>
-                              <td className="cell-numeric">KES {p.procedure_price}</td>
+                              <td className="cell-numeric">{formatCurrency(p.amount ?? p.procedure_price)}</td>
                               <td>{p.notes || "—"}</td>
                               <td>
                                 <span className={`badge ${getStatusBadge(p.status)}`}>
@@ -2191,14 +2492,26 @@ export default function AdmissionDetail() {
                               </td>
                               <td>{new Date(p.ordered_at).toLocaleString()}</td>
                               <td className="cell-actions">
-                                {isActive && p.status === "ORDERED" && (
-                                  <button
-                                    className="btn btn-success btn-sm"
-                                    onClick={() => handleCompleteProcedure(p.id)}
-                                  >
-                                    <i className="bi bi-check me-1"></i> Complete
-                                  </button>
-                                )}
+                                <div className="flex gap-1 justify-end">
+                                  {p.invoice && p.status !== "CANCELLED" && p.invoice_status !== "CANCELLED" && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      title="Edit billed amount"
+                                      onClick={() => openAmountEdit("procedure", p)}
+                                    >
+                                      <i className="bi bi-cash-coin"></i>
+                                    </button>
+                                  )}
+                                  {canEdit && p.status === "ORDERED" && (
+                                    <button
+                                      className="btn btn-success btn-sm"
+                                      onClick={() => handleCompleteProcedure(p.id)}
+                                    >
+                                      <i className="bi bi-check me-1"></i> Complete
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -2297,6 +2610,7 @@ export default function AdmissionDetail() {
                               <th className="cell-numeric">Paid</th>
                               <th className="cell-numeric">Balance</th>
                               <th>Status</th>
+                              <th className="cell-actions"></th>
                             </tr>
                           </thead>
                           <tbody>
@@ -2314,6 +2628,33 @@ export default function AdmissionDetail() {
                                     {inv.status}
                                   </span>
                                 </td>
+                                <td className="cell-actions">
+                                  <div className="flex gap-1 justify-end">
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      title="Edit amount"
+                                      onClick={() => openAmountEdit("invoice", inv)}
+                                    >
+                                      <i className="bi bi-pencil"></i>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm text-danger"
+                                      title="Delete charge"
+                                      onClick={() =>
+                                        setDeleteModal({
+                                          open: true,
+                                          bill: inv,
+                                          target: deleteTargetFor(inv),
+                                          reason: "",
+                                        })
+                                      }
+                                    >
+                                      <i className="bi bi-trash"></i>
+                                    </button>
+                                  </div>
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -2321,6 +2662,13 @@ export default function AdmissionDetail() {
                       </div>
 
                       <div className="form-actions" style={{ marginTop: "var(--space-4)" }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => setChargeModal({ ...EMPTY_CHARGE, open: true })}
+                        >
+                          <i className="bi bi-plus-lg me-1"></i> Add Charge
+                        </button>
                         <button
                           type="button"
                           className="btn btn-primary"
@@ -2490,6 +2838,240 @@ export default function AdmissionDetail() {
           loadBilling();
         }}
       />
+
+      {/* Edit amount modal (medication / lab / radiology / procedure / any invoice) */}
+      <Modal
+        show={amountEdit.open}
+        onClose={() => {
+          if (!saving) closeAmountEdit();
+        }}
+        title={`Edit amount — ${amountEdit.label || ""}`}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeAmountEdit} disabled={saving}>
+              Cancel
+            </button>
+            {amountEdit.kind === "med" && amountEdit.item?.line_amount != null && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => saveAmountEdit(true)}
+                disabled={saving}
+              >
+                Use list price
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => saveAmountEdit(false)}
+              disabled={
+                saving ||
+                !amountEdit.amount ||
+                (REASON_REQUIRED.includes(amountEdit.kind) && !amountEdit.reason.trim())
+              }
+            >
+              {saving ? <span className="spinner-border spinner-border-sm" /> : "Save amount"}
+            </button>
+          </>
+        }
+      >
+        {amountEdit.kind === "invoice" && (
+          <div className="field">
+            <label className="field-label" htmlFor="adm_edit_desc">
+              Description
+            </label>
+            <input
+              id="adm_edit_desc"
+              type="text"
+              className="input"
+              value={amountEdit.description}
+              onChange={(e) => setAmountEdit((p) => ({ ...p, description: e.target.value }))}
+            />
+          </div>
+        )}
+
+        <div className={`field${amountEdit.kind === "med" ? " mb-0" : ""}`}>
+          <label className="field-label" htmlFor="adm_edit_amount">
+            {amountEdit.kind === "med" ? "Total per dose for this medication line (KES)" : "Amount (KES)"}
+          </label>
+          <input
+            id="adm_edit_amount"
+            type="number"
+            min="0.01"
+            step="0.01"
+            className="input"
+            value={amountEdit.amount}
+            onChange={(e) => setAmountEdit((p) => ({ ...p, amount: e.target.value }))}
+          />
+          {amountEdit.kind === "med" && (
+            <span className="field-hint">
+              Total for the whole line (e.g. 6 tablets sold for 100), not per tablet. It is billed each time a
+              dose is given.
+            </span>
+          )}
+        </div>
+
+        {amountEdit.kind !== "med" && (
+          <div className="field mb-0">
+            <label className="field-label" htmlFor="adm_edit_reason">
+              Reason {REASON_REQUIRED.includes(amountEdit.kind) ? <span className="required">*</span> : "(optional)"}
+            </label>
+            <input
+              id="adm_edit_reason"
+              type="text"
+              className="input"
+              placeholder="e.g. Negotiated price"
+              value={amountEdit.reason}
+              onChange={(e) => setAmountEdit((p) => ({ ...p, reason: e.target.value }))}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* Add charge modal — any invoice, on this admission */}
+      <Modal
+        show={chargeModal.open}
+        onClose={() => {
+          if (!saving) closeChargeModal();
+        }}
+        title="Add charge"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeChargeModal} disabled={saving}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={saveCharge}
+              disabled={
+                saving || !chargeModal.description.trim() || !chargeModal.amount || !chargeModal.reason.trim()
+              }
+            >
+              {saving ? <span className="spinner-border spinner-border-sm" /> : "Add charge"}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <label className="field-label" htmlFor="adm_charge_desc">
+            Description <span className="required">*</span>
+          </label>
+          <input
+            id="adm_charge_desc"
+            type="text"
+            className="input"
+            placeholder="e.g., Dressing materials, Oxygen, Nursing care"
+            value={chargeModal.description}
+            onChange={(e) => setChargeModal((p) => ({ ...p, description: e.target.value }))}
+          />
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="adm_charge_type">
+            Charge type
+          </label>
+          <select
+            id="adm_charge_type"
+            className="select"
+            value={chargeModal.source_type}
+            onChange={(e) => setChargeModal((p) => ({ ...p, source_type: e.target.value }))}
+          >
+            {CHARGE_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="adm_charge_amount">
+            Amount (KES) <span className="required">*</span>
+          </label>
+          <input
+            id="adm_charge_amount"
+            type="number"
+            min="0.01"
+            step="0.01"
+            className="input"
+            value={chargeModal.amount}
+            onChange={(e) => setChargeModal((p) => ({ ...p, amount: e.target.value }))}
+          />
+        </div>
+        <div className="field mb-0">
+          <label className="field-label" htmlFor="adm_charge_reason">
+            Reason <span className="required">*</span>
+          </label>
+          <input
+            id="adm_charge_reason"
+            type="text"
+            className="input"
+            placeholder="Why is this charge being added?"
+            value={chargeModal.reason}
+            onChange={(e) => setChargeModal((p) => ({ ...p, reason: e.target.value }))}
+          />
+          <span className="field-hint">
+            The charge is added to this admission's bill and recorded in the audit trail.
+          </span>
+        </div>
+      </Modal>
+
+      {/* Delete charge modal */}
+      <Modal
+        show={deleteModal.open}
+        onClose={() => {
+          if (!saving) closeDeleteModal();
+        }}
+        title="Delete charge"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeDeleteModal} disabled={saving}>
+              Keep it
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={confirmDelete}
+              disabled={saving || (deleteNeedsReason && !deleteModal.reason.trim())}
+            >
+              {saving ? <span className="spinner-border spinner-border-sm" /> : "Delete charge"}
+            </button>
+          </>
+        }
+      >
+        {deleteModal.bill && (
+          <>
+            <p style={{ marginTop: 0 }}>
+              Delete <strong>{deleteModal.bill.invoice_number}</strong> — {deleteModal.bill.description} (
+              {formatCurrency(deleteModal.bill.amount)})?
+            </p>
+            {!deleteNeedsReason ? (
+              <p className="text-sm text-muted">
+                This also removes the {deleteKindLabel[deleteModal.target.kind]} it belongs to, so nothing is left
+                behind.
+              </p>
+            ) : (
+              <div className="field mb-0">
+                <label className="field-label" htmlFor="adm_delete_reason">
+                  Reason <span className="required">*</span>
+                </label>
+                <input
+                  id="adm_delete_reason"
+                  type="text"
+                  className="input"
+                  placeholder="Why is this charge being deleted?"
+                  value={deleteModal.reason}
+                  onChange={(e) => setDeleteModal((p) => ({ ...p, reason: e.target.value }))}
+                />
+              </div>
+            )}
+            <p className="text-xs text-muted" style={{ marginBottom: 0, marginTop: "var(--space-2)" }}>
+              If the patient has already paid something towards this charge, it can't be deleted until the payment
+              is refunded.
+            </p>
+          </>
+        )}
+      </Modal>
     </>
   );
 }

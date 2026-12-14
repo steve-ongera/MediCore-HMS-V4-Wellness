@@ -89,17 +89,22 @@ class EmergencyProcedureCatalogSerializer(serializers.ModelSerializer):
 class EmergencyProcedureSerializer(serializers.ModelSerializer):
     procedure_name = serializers.CharField(source="procedure.name", read_only=True)
     procedure_price = serializers.DecimalField(source="procedure.price", max_digits=10, decimal_places=2, read_only=True)
+    amount = serializers.SerializerMethodField()
+    invoice_status = serializers.CharField(source="invoice.status", read_only=True, default=None)
     ordered_by_name = serializers.CharField(source="ordered_by.get_full_name", read_only=True)
 
     class Meta:
         model = EmergencyProcedure
         fields = [
-            "id", "emergency_visit", "procedure", "procedure_name", "procedure_price",
+            "id", "emergency_visit", "procedure", "procedure_name", "procedure_price", "amount",
             "status", "notes", "ordered_by", "ordered_by_name", "performed_by",
-            "invoice", "ordered_at", "completed_at",
+            "invoice", "invoice_status", "ordered_at", "completed_at",
         ]
         read_only_fields = ["id", "ordered_by", "invoice", "ordered_at", "completed_at"]
 
+    def get_amount(self, obj):
+        """What the patient is actually billed: the invoice amount, falling back to the list price."""
+        return str(obj.invoice.amount) if obj.invoice_id else str(obj.procedure.price)
 
 
 class EmergencyMedicationOrderSerializer(serializers.ModelSerializer):
@@ -305,22 +310,7 @@ class EmergencyVisitListSerializer(serializers.ModelSerializer):
     def get_branch_name(self, obj):
         return obj.visit.branch.name if obj.visit_id and obj.visit.branch_id else None
     
-    
-class EmergencyVisitListSerializer(serializers.ModelSerializer):
-    patient_name = serializers.CharField(source="patient.full_name", read_only=True)
-    hospital_number = serializers.CharField(source="patient.hospital_number", read_only=True)
-    bay_number = serializers.CharField(source="bay.bay_number", read_only=True)
-    duration_hours = serializers.SerializerMethodField()
-
-    class Meta:
-        model = EmergencyVisit
-        fields = [
-            "id", "visit_number", "patient_name", "hospital_number", "bay_number",
-            "triage_level", "arrival_mode", "status", "arrived_at", "duration_hours",
-        ]
-
-    def get_duration_hours(self, obj):
-        return round(obj.duration_hours, 2)
+   
 
 
 class RegisterEmergencySerializer(serializers.Serializer):

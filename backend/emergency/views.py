@@ -181,15 +181,16 @@ class EmergencyVisitViewSet(BaseModelViewSet):
         # also load their test and invoice (for the billed amount). The list /
         # and active endpoints use the light serializer, so they skip this.
         if self.action not in ("list", "active"):
-            qs = qs.prefetch_related(
-                Prefetch(
-                    "medication_orders",
-                    queryset=EmergencyMedicationOrder.objects.select_related("medicine", "ordered_by")
-                    .prefetch_related("administrations"),
-                ),
-                "vitals", "notes", "procedures", "bay_charges", "diagnoses",
-                "lab_orders__test", "lab_orders__invoice",
-            )
+                qs = qs.prefetch_related(
+            Prefetch(
+                "medication_orders",
+                queryset=EmergencyMedicationOrder.objects.select_related("medicine", "ordered_by")
+                .prefetch_related("administrations"),
+            ),
+            "vitals", "notes", "bay_charges", "diagnoses",
+            "procedures__procedure", "procedures__invoice", "procedures__ordered_by",
+            "lab_orders__test", "lab_orders__invoice", "lab_orders__result", "lab_orders__ordered_by",
+        )
         # EmergencyVisit has no branch field of its own, so it is derived through
         # visit.branch. Applied here so it covers list, active, retrieve, and every
         # detail action via get_object().
@@ -731,7 +732,7 @@ class EmergencyProcedureCatalogViewSet(BaseModelViewSet):
     pagination_class = None  # the catalog is small; the dropdown needs every row
 
     # Safety cap when the search box is empty (browse-everything mode).
-    AUTOCOMPLETE_BROWSE_LIMIT = 1000
+    AUTOCOMPLETE_BROWSE_LIMIT = 5000
     AUTOCOMPLETE_SEARCH_LIMIT = 50
 
     def get_permissions(self):
@@ -810,6 +811,8 @@ class EmergencyProcedureViewSet(BaseModelViewSet):
     @action(detail=True, methods=["post"], url_path="complete")
     def complete(self, request, pk=None):
         proc = self.get_object()
+        if proc.status != EmergencyProcedureStatus.ORDERED:
+            raise ValidationError({"detail": "Only ordered procedures can be marked complete."})
         proc.status = EmergencyProcedureStatus.COMPLETED
         proc.performed_by = request.user
         proc.completed_at = timezone.now()

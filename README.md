@@ -1,4 +1,5 @@
 # MediCore HMIS — Multi-Branch Hospital Management Information System
+
 **Developer Onboarding & Reference Documentation**
 
 © 2026 Steve Ongera. All rights reserved.

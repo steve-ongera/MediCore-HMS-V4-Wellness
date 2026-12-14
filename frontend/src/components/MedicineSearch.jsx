@@ -47,6 +47,9 @@
 //   disabled            disable the input
 //   showPrice           show "KES <unit_price>" in results   (default true)
 //   id                  input id (use a unique one if several on one page)
+//   (Built-in search caches the full list for 1 minute and filters it in the
+//    browser. Pages that edit medicines elsewhere should call the exported
+//    clearMedicineCache() afterwards.)
 //   searchFn(query)     async fn returning an array of medicines. Defaults to
 //                       /medicines/autocomplete/. Pass a custom one when a page
 //                       needs different data, e.g. the full medicine list:
@@ -115,9 +118,47 @@ export function useCanEditMedicine() {
   return EDIT_ROLES.includes(role);
 }
 
+// ---------------------------------------------------------------------------
+// Medicine list cache (shared by every MedicineSearch on the page).
+// The full list is fetched ONCE, then typing filters it in the browser, so
+// there is no server round trip per keystroke. Cached per "include hidden"
+// mode, expires after CACHE_TTL, and is cleared after any edit / add.
+// ---------------------------------------------------------------------------
+const CACHE_TTL = 60 * 1000; // 1 minute
+const SEARCH_LIMIT = 50; // max rows shown while typing
+const medCache = {}; // key -> { at, list, promise }
+
+export const clearMedicineCache = () => {
+  Object.keys(medCache).forEach((k) => delete medCache[k]);
+};
+
+const loadFullList = (includeHidden) => {
+  const key = String(!!includeHidden);
+  const entry = medCache[key];
+  if (entry && Date.now() - entry.at < CACHE_TTL) {
+    return entry.promise; // cached list, or a request already in flight
+  }
+  const promise = searchMedicines("", { includeHidden })
+    .then((data) => (Array.isArray(data) ? data : data?.results || []))
+    .catch((err) => {
+      delete medCache[key]; // never cache a failure
+      throw err;
+    });
+  medCache[key] = { at: Date.now(), promise };
+  return promise;
+};
+
 const defaultSearchFn = async (query, includeHidden) => {
-  const data = await searchMedicines(query, { includeHidden });
-  return Array.isArray(data) ? data : data?.results || [];
+  const list = await loadFullList(includeHidden);
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return list; // browse mode: everything
+  return list
+    .filter(
+      (m) =>
+        m.name?.toLowerCase().includes(q) ||
+        m.generic_name?.toLowerCase().includes(q)
+    )
+    .slice(0, SEARCH_LIMIT);
 };
 
 const isHidden = (m) => m?.is_visible === false;
@@ -928,6 +969,7 @@ export default function MedicineSearch({
   };
 
   const handleSaved = (updated) => {
+    clearMedicineCache(); // next open re-fetches fresh prices / stock / visibility
     setEditing(null);
     setResults((prev) =>
       prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
@@ -947,6 +989,7 @@ export default function MedicineSearch({
   };
 
   const handleCreated = (created) => {
+    clearMedicineCache(); // the new medicine must appear in the list
     setAdding(null);
     handleSelect(created); // pick it straight away so the order can continue
     onMedicineCreated?.(created);

@@ -441,6 +441,187 @@ export async function printReceiptPdf(sale) {
   document.body.appendChild(iframe);
 }
 
+// ---------------------------------------------------------------------------
+// "Sale Complete" window: a large, paper-style receipt preview with the
+// Download PDF / Print buttons pinned underneath it.
+// ---------------------------------------------------------------------------
+function ReceiptModal({ receipt, onClose, onPrint, onDownload, printing, downloading }) {
+  const items = receipt.items || [];
+  const corrected = Boolean(receipt.amended_at);
+  const subtotal = Number(receipt.subtotal ?? 0);
+  const discount = Number(receipt.discount || 0);
+  const balance = Number(receipt.balance || 0);
+  const soldAt = receipt.sold_at ? new Date(receipt.sold_at).toLocaleString("en-KE") : "";
+  const unitsTotal = items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+
+  return (
+    <div className="modal-overlay">
+      <div className="wis-rcpt-modal" role="dialog" aria-modal="true" aria-label="Sales receipt">
+        <div className="wis-rcpt-head">
+          <div>
+            <h3 className="wis-rcpt-head__title">
+              <i
+                className={`bi ${corrected ? "bi-pencil-square" : "bi-check-circle-fill"}`}
+                style={{ color: "var(--success-strong, #047857)", marginRight: 8 }}
+              ></i>
+              {corrected ? "Sale Corrected" : "Sale Complete"}
+            </h3>
+            <p className="wis-rcpt-head__sub">{receipt.sale_number}</p>
+          </div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Close receipt">
+            <i className="bi bi-x-lg"></i>
+          </button>
+        </div>
+
+        <div className="wis-rcpt-scroll">
+          <div className="wis-rcpt-paper">
+            {/* Header */}
+            <div className="wis-rcpt__center">
+              <img src={logoImage} alt={CLINIC.name} className="wis-rcpt__logo" />
+              <div className="wis-rcpt__org">{CLINIC.name}</div>
+              {CLINIC.subtitle && <div className="wis-rcpt__sub">{CLINIC.subtitle}</div>}
+              <div className="wis-rcpt__small">{CLINIC.addressLine1}</div>
+              <div className="wis-rcpt__small">{CLINIC.addressLine2}</div>
+              {CLINIC.motto && <div className="wis-rcpt__motto">{CLINIC.motto}</div>}
+            </div>
+
+            <div className="wis-rcpt__dash" />
+
+            <div className="wis-rcpt__title">{corrected ? "CORRECTED SALES RECEIPT" : "OFFICIAL SALES RECEIPT"}</div>
+
+            <div className="wis-rcpt__dash" />
+
+            {/* Sale details */}
+            <div className="wis-rcpt__kv">
+              <span>Receipt No</span>
+              <strong>{receipt.sale_number}</strong>
+            </div>
+            <div className="wis-rcpt__kv">
+              <span>Date</span>
+              <span>{soldAt}</span>
+            </div>
+            <div className="wis-rcpt__kv">
+              <span>Customer</span>
+              <span>{receipt.customer_name || "Walk-in Customer"}</span>
+            </div>
+            {receipt.customer_phone && (
+              <div className="wis-rcpt__kv">
+                <span>Phone</span>
+                <span>{receipt.customer_phone}</span>
+              </div>
+            )}
+            <div className="wis-rcpt__kv">
+              <span>Payment</span>
+              <span>{METHOD_LABEL[receipt.payment_method] || receipt.payment_method}</span>
+            </div>
+            {receipt.reference_number && (
+              <div className="wis-rcpt__kv">
+                <span>Reference</span>
+                <span>{receipt.reference_number}</span>
+              </div>
+            )}
+            {receipt.served_by_name && (
+              <div className="wis-rcpt__kv">
+                <span>Served by</span>
+                <span>{receipt.served_by_name}</span>
+              </div>
+            )}
+
+            <div className="wis-rcpt__dash" />
+
+            {/* Items */}
+            <table className="wis-rcpt__items">
+              <thead>
+                <tr>
+                  <th className="is-left">Item</th>
+                  <th>Qty</th>
+                  <th>Price</th>
+                  <th>Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item, i) => (
+                  <tr key={item.id ?? i}>
+                    <td className="is-left">{item.medicine_name}</td>
+                    <td>{item.quantity}</td>
+                    <td>{money(item.unit_price)}</td>
+                    <td>{money(item.subtotal)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="wis-rcpt__dash" />
+
+            {/* Totals */}
+            <div className="wis-rcpt__kv">
+              <span>
+                Subtotal ({unitsTotal} unit{unitsTotal !== 1 ? "s" : ""})
+              </span>
+              <span>KES {money(subtotal)}</span>
+            </div>
+            {discount > 0 && (
+              <div className="wis-rcpt__kv">
+                <span>Discount</span>
+                <span>- KES {money(discount)}</span>
+              </div>
+            )}
+            <div className="wis-rcpt__total">
+              <span>TOTAL</span>
+              <span>KES {money(receipt.total_amount)}</span>
+            </div>
+            <div className="wis-rcpt__kv">
+              <span>Amount Paid</span>
+              <span>KES {money(receipt.amount_paid)}</span>
+            </div>
+            {balance > 0 && (
+              <div className="wis-rcpt__kv is-due">
+                <span>Balance Due</span>
+                <strong>KES {money(balance)}</strong>
+              </div>
+            )}
+            {balance < 0 && (
+              <div className="wis-rcpt__kv">
+                <span>Change Given</span>
+                <strong>KES {money(Math.abs(balance))}</strong>
+              </div>
+            )}
+
+            <div className="wis-rcpt__dash" />
+
+            {/* QR + thank-you */}
+            <div className="wis-rcpt__center">
+              {receipt.qr_code ? (
+                <>
+                  <img src={receipt.qr_code} alt="Receipt verification QR code" className="wis-rcpt__qr" />
+                  <div className="wis-rcpt__small">Scan to verify this receipt</div>
+                </>
+              ) : null}
+              <div className="wis-rcpt__thanks">THANK YOU FOR YOUR PURCHASE</div>
+              <div className="wis-rcpt__small">Get well soon. Keep this receipt for any returns.</div>
+              {CLINIC.poweredBy && <div className="wis-rcpt__powered">{CLINIC.poweredBy}</div>}
+            </div>
+          </div>
+        </div>
+
+        <div className="wis-rcpt-actions">
+          <button type="button" className="btn btn-outline" onClick={onClose}>
+            Close
+          </button>
+          <button type="button" className="btn btn-success" onClick={onDownload} disabled={downloading}>
+            <i className="bi bi-file-earmark-pdf" style={{ marginRight: "var(--space-2)" }}></i>
+            {downloading ? "Preparing..." : "Download PDF"}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={onPrint} disabled={printing}>
+            <i className="bi bi-printer" style={{ marginRight: "var(--space-2)" }}></i>
+            {printing ? "Preparing..." : "Print Receipt"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function WalkInSaleStyles() {
   return (
     <style>{`
@@ -664,6 +845,227 @@ function WalkInSaleStyles() {
         font-weight: var(--fw-semibold);
         font-size: var(--fs-md);
         color: var(--text-primary);
+      }
+
+      /* ================================================================
+         SALE COMPLETE — big receipt-paper preview
+         ================================================================ */
+      .wis-rcpt-modal {
+        width: min(620px, 96vw);
+        max-width: 96vw;
+        max-height: 94vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: var(--surface, #fff);
+        border-radius: var(--radius-lg, 14px);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      }
+      .wis-rcpt-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border-subtle, #e5e7eb);
+        flex-shrink: 0;
+      }
+      .wis-rcpt-head__title {
+        margin: 0;
+        font-size: 1.05rem;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+      .wis-rcpt-head__sub {
+        margin: 2px 0 0;
+        font-size: 12px;
+        font-family: var(--font-mono, monospace);
+        color: var(--text-secondary);
+      }
+      .wis-rcpt-scroll {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 26px 18px 30px;
+        background: var(--surface-muted, #e9ecf1);
+      }
+
+      /* The paper itself — always white/black, like real thermal paper */
+      .wis-rcpt-paper {
+        position: relative;
+        width: 100%;
+        max-width: 460px;
+        margin: 0 auto;
+        padding: 26px 26px 30px;
+        background: #fff;
+        color: #111;
+        font-family: "Courier New", Courier, ui-monospace, monospace;
+        font-size: 13.5px;
+        line-height: 1.45;
+        box-shadow: 0 3px 14px rgba(0, 0, 0, 0.18);
+      }
+      /* Torn / zig-zag edges at the top and bottom */
+      .wis-rcpt-paper::before,
+      .wis-rcpt-paper::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 6px;
+        background-size: 12px 12px;
+      }
+      .wis-rcpt-paper::before {
+        top: -5px;
+        background-image:
+          linear-gradient(135deg, transparent 6px, #fff 0),
+          linear-gradient(225deg, transparent 6px, #fff 0);
+        background-position: left top;
+      }
+      .wis-rcpt-paper::after {
+        bottom: -5px;
+        background-image:
+          linear-gradient(-45deg, transparent 6px, #fff 0),
+          linear-gradient(45deg, transparent 6px, #fff 0);
+        background-position: left bottom;
+      }
+
+      .wis-rcpt__center {
+        text-align: center;
+      }
+      .wis-rcpt__logo {
+        height: 54px;
+        width: auto;
+        max-width: 160px;
+        object-fit: contain;
+        margin: 0 auto 8px;
+        display: block;
+      }
+      .wis-rcpt__org {
+        font-size: 17px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #1f3864;
+      }
+      .wis-rcpt__sub {
+        font-size: 12px;
+        font-weight: 700;
+        color: #1f3864;
+      }
+      .wis-rcpt__small {
+        font-size: 11.5px;
+        color: #374151;
+      }
+      .wis-rcpt__motto {
+        margin-top: 2px;
+        font-size: 11px;
+        font-style: italic;
+        color: #6b7280;
+      }
+      .wis-rcpt__dash {
+        border-top: 1.5px dashed #9ca3af;
+        margin: 12px 0;
+      }
+      .wis-rcpt__title {
+        text-align: center;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+      .wis-rcpt__kv {
+        display: flex;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 1px 0;
+      }
+      .wis-rcpt__kv > span:first-child {
+        color: #4b5563;
+        flex-shrink: 0;
+      }
+      .wis-rcpt__kv > :last-child {
+        text-align: right;
+        word-break: break-word;
+      }
+      .wis-rcpt__kv.is-due {
+        color: #b91c1c;
+      }
+      .wis-rcpt__kv.is-due > span:first-child {
+        color: #b91c1c;
+      }
+
+      .wis-rcpt__items {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      .wis-rcpt__items th {
+        padding: 0 0 6px;
+        text-align: right;
+        font-weight: 700;
+        border-bottom: 1px solid #111;
+      }
+      .wis-rcpt__items td {
+        padding: 5px 0 0;
+        text-align: right;
+        vertical-align: top;
+      }
+      .wis-rcpt__items th.is-left,
+      .wis-rcpt__items td.is-left {
+        text-align: left;
+        padding-right: 8px;
+        word-break: break-word;
+      }
+      .wis-rcpt__items th:not(.is-left),
+      .wis-rcpt__items td:not(.is-left) {
+        white-space: nowrap;
+        padding-left: 10px;
+      }
+
+      .wis-rcpt__total {
+        display: flex;
+        justify-content: space-between;
+        gap: 14px;
+        margin: 8px 0;
+        padding: 8px 0;
+        border-top: 1.5px solid #111;
+        border-bottom: 1.5px solid #111;
+        font-size: 18px;
+        font-weight: 700;
+      }
+
+      .wis-rcpt__qr {
+        width: 118px;
+        height: 118px;
+        display: block;
+        margin: 0 auto 4px;
+        image-rendering: pixelated;
+      }
+      .wis-rcpt__thanks {
+        margin-top: 12px;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+      }
+      .wis-rcpt__powered {
+        margin-top: 8px;
+        font-size: 10.5px;
+        font-style: italic;
+        color: #6b7280;
+      }
+
+      .wis-rcpt-actions {
+        display: flex;
+        gap: var(--space-2, 8px);
+        padding: 12px 18px;
+        border-top: 1px solid var(--border-subtle, #e5e7eb);
+        background: var(--surface, #fff);
+        flex-shrink: 0;
+      }
+      .wis-rcpt-actions .btn {
+        flex: 1 1 0;
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
       }
 
       /* ---- Mobile-only pieces are hidden on laptops/desktops ---- */
@@ -906,12 +1308,26 @@ function WalkInSaleStyles() {
           font-size: 1rem;
         }
 
-        /* Receipt modal: big stacked buttons */
-        .wis-root .modal-footer {
-          flex-wrap: wrap;
-          gap: var(--space-2);
+        /* Receipt window: full width, buttons stacked */
+        .wis-rcpt-modal {
+          width: 100vw;
+          max-width: 100vw;
+          max-height: 96vh;
+          border-radius: 16px 16px 0 0;
+          align-self: flex-end;
         }
-        .wis-root .modal-footer .btn {
+        .wis-rcpt-scroll {
+          padding: 20px 10px 24px;
+        }
+        .wis-rcpt-paper {
+          padding: 22px 16px 26px;
+          font-size: 13px;
+        }
+        .wis-rcpt-actions {
+          flex-wrap: wrap;
+          padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        }
+        .wis-rcpt-actions .btn {
           flex: 1 1 100%;
           min-height: 48px;
         }
@@ -2062,63 +2478,14 @@ export default function WalkInSale() {
       )}
 
       {receipt && (
-        <div className="modal-overlay">
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <div>
-                <h3 className="modal-title">{receipt.amended_at ? "Sale Corrected" : "Sale Complete"}</h3>
-                <p className="modal-desc">{receipt.sale_number}</p>
-              </div>
-              <button type="button" className="modal-close" onClick={() => setReceipt(null)}>
-                <i className="bi bi-x-lg"></i>
-              </button>
-            </div>
-            <div className="modal-body">
-              <div className="receipt" style={{ width: "100%", padding: 0 }}>
-                <div className="receipt__header">
-                  <img
-                    src={logoImage}
-                    alt="Wellness Medical Clinic"
-                    style={{ height: 40, width: "auto", objectFit: "contain", marginBottom: 6 }}
-                  />
-                  <div className="receipt__org">Wellness Medical Clinic</div>
-                  <div className="receipt__meta">
-                    {receipt.customer_name || "Walk-in Customer"} &middot; {formatDateTime(receipt.sold_at)}
-                  </div>
-                </div>
-
-                <div className="receipt__divider" />
-
-                {receipt.items.map((item) => (
-                  <div className="receipt__row" key={item.id}>
-                    <span className="label">
-                      {item.medicine_name} &times; {item.quantity}
-                    </span>
-                    <span className="value">KES {Number(item.subtotal).toLocaleString()}</span>
-                  </div>
-                ))}
-
-                <div className="receipt__total-row">
-                  <span>Total Paid</span>
-                  <span>KES {Number(receipt.total_amount).toLocaleString()}</span>
-                </div>
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button type="button" className="btn btn-outline" onClick={() => setReceipt(null)}>
-                Close
-              </button>
-              <button type="button" className="btn btn-success" onClick={handleDownloadReceipt} disabled={downloading}>
-                <i className="bi bi-file-earmark-pdf" style={{ marginRight: "var(--space-2)" }}></i>
-                {downloading ? "Preparing..." : "Download PDF"}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={handlePrintReceipt} disabled={printing}>
-                <i className="bi bi-printer" style={{ marginRight: "var(--space-2)" }}></i>
-                {printing ? "Preparing..." : "Print Receipt"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ReceiptModal
+          receipt={receipt}
+          onClose={() => setReceipt(null)}
+          onPrint={handlePrintReceipt}
+          onDownload={handleDownloadReceipt}
+          printing={printing}
+          downloading={downloading}
+        />
       )}
     </div>
   );
