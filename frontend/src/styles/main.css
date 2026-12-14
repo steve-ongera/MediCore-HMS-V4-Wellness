@@ -4,6 +4,13 @@
    Single source of truth for layout, components, and utilities across
    every page in the app. Import once in src/main.jsx:  import "./styles/main.css";
 
+   UI SCALE: the whole interface is rendered at 80% (see html { font-size }).
+   Every size in this file is rem-based, so it all scales together.
+   To change the scale, edit ONE line:  html { font-size: 80%; }
+     100% = original size, 90% = slightly smaller, 80% = current.
+   Media-query breakpoints stay in px on purpose (rem in media queries
+   ignores the html font-size).
+
    Recommended: also add this to index.html <head> for faster font paint:
    <link rel="preconnect" href="https://fonts.googleapis.com">
    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -21,7 +28,7 @@
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 
-  --fs-2xs: 0.6875rem;   /* 11px */
+  --fs-2xs: 0.6875rem;   /* 11px @100% */
   --fs-xs: 0.75rem;      /* 12px */
   --fs-sm: 0.8125rem;    /* 13px */
   --fs-base: 0.9375rem;  /* 15px */
@@ -120,21 +127,21 @@
 
   /* ---- Elevation ---- */
   --shadow-xs: 0 1px 2px rgba(13, 16, 19, 0.05);
-  --shadow-sm: 0 1px 3px rgba(13, 16, 19, 0.08), 0 1px 2px rgba(13, 16, 19, 0.04);
-  --shadow-md: 0 4px 10px rgba(13, 16, 19, 0.08), 0 2px 4px rgba(13, 16, 19, 0.04);
-  --shadow-lg: 0 12px 28px rgba(13, 16, 19, 0.12), 0 4px 8px rgba(13, 16, 19, 0.04);
-  --shadow-xl: 0 24px 48px rgba(13, 16, 19, 0.18);
-  --shadow-focus-ring: 0 0 0 3px var(--primary-100);
+  --shadow-sm: 0 1px 0.1875rem rgba(13, 16, 19, 0.08), 0 1px 2px rgba(13, 16, 19, 0.04);
+  --shadow-md: 0 0.25rem 0.625rem rgba(13, 16, 19, 0.08), 0 2px 0.25rem rgba(13, 16, 19, 0.04);
+  --shadow-lg: 0 0.75rem 1.75rem rgba(13, 16, 19, 0.12), 0 0.25rem 0.5rem rgba(13, 16, 19, 0.04);
+  --shadow-xl: 0 1.5rem 3rem rgba(13, 16, 19, 0.18);
+  --shadow-focus-ring: 0 0 0 0.1875rem var(--primary-100);
 
   /* ---- Radius ---- */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
   --radius-full: 999px;
 
-  /* ---- Spacing scale (4px base) ---- */
+  /* ---- Spacing scale (4px base @100%) ---- */
   --space-0: 0;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -150,10 +157,10 @@
   --space-20: 5rem;
 
   /* ---- Layout ---- */
-  --sidebar-width: 264px;
-  --sidebar-width-collapsed: 76px;
-  --navbar-height: 64px;
-  --content-max-width: 1440px;
+  --sidebar-width: 16.5rem;            /* 264px @100% */
+  --sidebar-width-collapsed: 4.75rem;  /* 76px */
+  --navbar-height: 4rem;               /* 64px */
+  --content-max-width: 90rem;          /* 1440px */
 
   /* ---- Motion ---- */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -182,6 +189,7 @@
 }
 
 html {
+  font-size: 80%; /* <<< UI SCALE: 100% = original, 80% = current */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   scroll-behavior: smooth;
@@ -276,8 +284,8 @@ table {
 }
 
 *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 0.5rem;
+  height: 0.5rem;
 }
 
 *::-webkit-scrollbar-track {
@@ -512,8 +520,8 @@ table {
 }
 
 .auth-layout__brand-logo {
-  width: 36px;
-  height: 36px;
+  width: 2.25rem;
+  height: 2.25rem;
   border-radius: var(--radius-md);
   background: rgba(255, 255, 255, 0.14);
   display: grid;
@@ -553,7 +561,7 @@ table {
 
 .auth-card {
   width: 100%;
-  max-width: 400px;
+  max-width: 25rem;
 }
 
 .auth-card__header {
@@ -579,8 +587,6 @@ table {
   text-align: center;
 }
 
-/* Add to your main.css after auth-layout styles */
-
 .auth-layout-simple {
   min-height: 100vh;
   display: flex;
@@ -592,7 +598,7 @@ table {
 
 .auth-layout-simple__panel {
   width: 100%;
-  max-width: 440px;
+  max-width: 27.5rem;
   background: var(--surface);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
@@ -603,7 +609,7 @@ table {
   .auth-layout-simple {
     padding: var(--space-4);
   }
-  
+
   .auth-layout-simple__panel {
     padding: var(--space-6);
   }
@@ -633,14 +639,14 @@ table {
   align-items: center;
   gap: var(--space-4);
   flex: 1 1 0;
-  min-width: 56px;
+  min-width: 3.5rem;
 }
 
 .navbar__toggle {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 2.25rem;
+  height: 2.25rem;
   flex-shrink: 0;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
@@ -679,7 +685,7 @@ table {
 }
 
 .navbar__crumb-sep {
-  font-size: 10px;
+  font-size: 0.625rem;
   flex-shrink: 0;
 }
 
@@ -705,8 +711,8 @@ table {
   position: relative;
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 2.375rem;
+  height: 2.375rem;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
@@ -719,10 +725,10 @@ table {
 
 .navbar__icon-btn .dot {
   position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 8px;
-  height: 8px;
+  top: 0.4375rem;
+  right: 0.4375rem;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: var(--radius-full);
   background: var(--danger);
   border: 2px solid var(--surface);
@@ -730,7 +736,7 @@ table {
 
 .navbar__divider {
   width: 1px;
-  height: 24px;
+  height: 1.5rem;
   background: var(--border-subtle);
   margin: 0 var(--space-1);
 }
@@ -781,9 +787,9 @@ table {
 /* ---- Search: keeps a real width, only shrinks a little ---- */
 
 .navbar__search {
-  flex: 0 1 420px;
-  min-width: 140px;
-  max-width: 420px;
+  flex: 0 1 26.25rem;
+  min-width: 8.75rem;
+  max-width: 26.25rem;
   margin: 0 var(--space-4);
 }
 
@@ -853,8 +859,8 @@ table {
 }
 
 .sidebar__brand-logo {
-  width: 34px;
-  height: 34px;
+  width: 2.125rem;
+  height: 2.125rem;
   border-radius: var(--radius-md);
   background: var(--primary-500);
   display: grid;
@@ -937,7 +943,7 @@ table {
 }
 
 .sidebar__group-chevron {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--gray-500);
   transition: transform var(--duration-base) var(--ease-standard),
               color var(--duration-fast) var(--ease-standard);
@@ -978,8 +984,8 @@ table {
    non-dropdown groups. The negative right margin cancels the extra padding,
    so link widths stay identical. */
 .sidebar__group-collapse.is-open > .sidebar__nav {
-  padding: 6px 8px 10px 0;
-  margin-right: -8px;
+  padding: 0.375rem 0.5rem 0.625rem 0;
+  margin-right: -0.5rem;
 }
 
 .sidebar__nav {
@@ -1012,20 +1018,19 @@ table {
 .sidebar__link:hover {
   background: var(--primary-50);
   color: var(--primary-800);
-  border-radius: 0 32px 32px 0;
-  box-shadow: 0 4px 10px -2px rgba(0, 0, 0, 0.10);
+  border-radius: 0 2rem 2rem 0;
+  box-shadow: 0 0.25rem 0.625rem -2px rgba(0, 0, 0, 0.10);
   transform: translateX(2px);
   text-decoration: none;
 }
 
-/* Active link: smooth rounded right edge. (Previously declared twice;
-   merged into one rule using the final values.) */
+/* Active link: smooth rounded right edge. */
 .sidebar__link.is-active {
   background: var(--primary-600);
   color: var(--gray-0);
-  border-radius: 0 32px 32px 0;
+  border-radius: 0 2rem 2rem 0;
   box-shadow:
-    0 4px 10px -2px rgba(0, 0, 0, 0.18),
+    0 0.25rem 0.625rem -2px rgba(0, 0, 0, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
   transform: translateX(2px);
   overflow: hidden;
@@ -1045,8 +1050,8 @@ table {
 }
 
 .sidebar__link-icon {
-  width: 20px;
-  height: 20px;
+  width: 1.25rem;
+  height: 1.25rem;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -1107,7 +1112,7 @@ table {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  height: 38px;
+  height: 2.375rem;
   padding: 0 var(--space-4);
   border-radius: var(--radius-md);
   font-size: var(--fs-sm);
@@ -1210,14 +1215,14 @@ table {
 }
 
 .btn-sm {
-  height: 32px;
+  height: 2rem;
   padding: 0 var(--space-3);
   font-size: var(--fs-xs);
   border-radius: var(--radius-sm);
 }
 
 .btn-lg {
-  height: 44px;
+  height: 2.75rem;
   padding: 0 var(--space-6);
   font-size: var(--fs-md);
 }
@@ -1227,20 +1232,20 @@ table {
 }
 
 .btn-icon {
-  width: 38px;
+  width: 2.375rem;
   padding: 0;
   flex-shrink: 0;
 }
 
 .btn-icon.btn-sm {
-  width: 32px;
+  width: 2rem;
 }
 
 .btn-icon-only {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 2.125rem;
+  height: 2.125rem;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   background: transparent;
@@ -1297,7 +1302,7 @@ table {
 
 .field-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
   gap: var(--space-4);
 }
 
@@ -1331,7 +1336,7 @@ table {
 .select,
 .textarea {
   width: 100%;
-  height: 40px;
+  height: 2.5rem;
   padding: 0 var(--space-3);
   background: var(--surface);
   border: 1px solid var(--border-default);
@@ -1348,7 +1353,7 @@ table {
 
 .textarea {
   height: auto;
-  min-height: 96px;
+  min-height: 6rem;
   padding: var(--space-3);
   resize: vertical;
   line-height: var(--lh-normal);
@@ -1380,7 +1385,7 @@ table {
 
 .input.has-error:focus,
 .textarea.has-error:focus {
-  box-shadow: 0 0 0 3px var(--danger-soft);
+  box-shadow: 0 0 0 0.1875rem var(--danger-soft);
 }
 
 .input:disabled,
@@ -1396,6 +1401,7 @@ table {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23737d89' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right var(--space-3) center;
+  background-size: 1rem 1rem;
   padding-right: var(--space-8);
 }
 
@@ -1454,8 +1460,8 @@ table {
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-tertiary);
-  width: 16px;
-  height: 16px;
+  width: 1rem;
+  height: 1rem;
 }
 
 .checkbox-row,
@@ -1467,8 +1473,8 @@ table {
 
 .checkbox,
 .radio {
-  width: 18px;
-  height: 18px;
+  width: 1.125rem;
+  height: 1.125rem;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   flex-shrink: 0;
@@ -1479,13 +1485,13 @@ table {
 }
 
 .checkbox {
-  width: 18px;
-  height: 18px;
-  min-width: 18px;
-  min-height: 18px;
-  border-radius: var(--radius-xs); /* or 2px if you want sharper corners */
+  width: 1.125rem;
+  height: 1.125rem;
+  min-width: 1.125rem;
+  min-height: 1.125rem;
+  border-radius: var(--radius-xs);
   cursor: pointer;
-  accent-color: var(--primary); /* Optional: matches your theme */
+  accent-color: var(--primary);
 }
 
 .radio {
@@ -1494,8 +1500,8 @@ table {
 
 .checkbox::before {
   content: "";
-  width: 10px;
-  height: 10px;
+  width: 0.625rem;
+  height: 0.625rem;
   transform: scale(0);
   transition: transform var(--duration-fast) var(--ease-standard);
   box-shadow: inset 1em 1em var(--text-inverse);
@@ -1504,8 +1510,8 @@ table {
 
 .radio::before {
   content: "";
-  width: 8px;
-  height: 8px;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: var(--radius-full);
   transform: scale(0);
   transition: transform var(--duration-fast) var(--ease-standard);
@@ -1531,8 +1537,8 @@ table {
 
 .switch {
   position: relative;
-  width: 40px;
-  height: 22px;
+  width: 2.5rem;
+  height: 1.375rem;
   flex-shrink: 0;
 }
 
@@ -1553,10 +1559,10 @@ table {
 .switch-track::before {
   content: "";
   position: absolute;
-  width: 16px;
-  height: 16px;
-  left: 3px;
-  top: 3px;
+  width: 1rem;
+  height: 1rem;
+  left: 0.1875rem;
+  top: 0.1875rem;
   background: var(--gray-0);
   border-radius: var(--radius-full);
   transition: transform var(--duration-base) var(--ease-standard);
@@ -1568,7 +1574,7 @@ table {
 }
 
 .switch input:checked + .switch-track::before {
-  transform: translateX(18px);
+  transform: translateX(1.125rem);
 }
 
 .switch input:focus-visible + .switch-track {
@@ -1667,7 +1673,7 @@ fieldset legend {
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(13.75rem, 1fr));
   gap: var(--space-4);
   padding-bottom: var(--space-4);
 }
@@ -1697,8 +1703,8 @@ fieldset legend {
 }
 
 .stat-card__icon {
-  width: 36px;
-  height: 36px;
+  width: 2.25rem;
+  height: 2.25rem;
   border-radius: var(--radius-md);
   display: grid;
   place-items: center;
@@ -1723,7 +1729,7 @@ fieldset legend {
 .stat-card__delta {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0.25rem;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
 }
@@ -1895,8 +1901,8 @@ fieldset legend {
 }
 
 .pagination__btn {
-  min-width: 32px;
-  height: 32px;
+  min-width: 2rem;
+  height: 2rem;
   padding: 0 var(--space-2);
   display: inline-flex;
   align-items: center;
@@ -1924,8 +1930,8 @@ fieldset legend {
 }
 
 .pagination__ellipsis {
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1940,7 +1946,7 @@ fieldset legend {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 22px;
+  height: 1.375rem;
   padding: 0 var(--space-2);
   border-radius: var(--radius-full);
   font-size: var(--fs-2xs);
@@ -1951,8 +1957,8 @@ fieldset legend {
 }
 
 .badge-dot {
-  width: 6px;
-  height: 6px;
+  width: 0.375rem;
+  height: 0.375rem;
   border-radius: var(--radius-full);
   flex-shrink: 0;
   background: currentColor;
@@ -1989,9 +1995,9 @@ fieldset legend {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
   border-radius: var(--radius-full);
   background: var(--gray-150);
   color: var(--text-secondary);
@@ -2002,7 +2008,7 @@ fieldset legend {
 .tag {
   display: inline-flex;
   align-items: center;
-  height: 24px;
+  height: 1.5rem;
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--gray-100);
@@ -2032,7 +2038,7 @@ fieldset legend {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
   width: 100%;
-  max-width: 520px;
+  max-width: 32.5rem;
   max-height: calc(100vh - var(--space-8));
   max-height: calc(100dvh - var(--space-8));
   display: flex;
@@ -2041,9 +2047,9 @@ fieldset legend {
   animation: modal-in var(--duration-base) var(--ease-standard);
 }
 
-.modal-sm { max-width: 400px; }
-.modal-lg { max-width: 720px; }
-.modal-xl { max-width: 960px; }
+.modal-sm { max-width: 25rem; }
+.modal-lg { max-width: 45rem; }
+.modal-xl { max-width: 60rem; }
 
 .modal-header {
   display: flex;
@@ -2069,8 +2075,8 @@ fieldset legend {
 .modal-close {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   border-radius: var(--radius-md);
   color: var(--text-tertiary);
   flex-shrink: 0;
@@ -2103,8 +2109,8 @@ fieldset legend {
 }
 
 .confirm-dialog__icon {
-  width: 44px;
-  height: 44px;
+  width: 2.75rem;
+  height: 2.75rem;
   border-radius: var(--radius-md);
   display: grid;
   place-items: center;
@@ -2121,7 +2127,7 @@ fieldset legend {
 }
 
 @keyframes modal-in {
-  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  from { opacity: 0; transform: translateY(0.5rem) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
@@ -2137,7 +2143,7 @@ fieldset legend {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  width: min(360px, calc(100vw - var(--space-8)));
+  width: min(22.5rem, calc(100vw - var(--space-8)));
 }
 
 .toast {
@@ -2153,8 +2159,8 @@ fieldset legend {
 }
 
 .toast__icon {
-  width: 20px;
-  height: 20px;
+  width: 1.25rem;
+  height: 1.25rem;
   flex-shrink: 0;
   margin-top: 1px;
 }
@@ -2185,7 +2191,7 @@ fieldset legend {
 }
 
 @keyframes toast-in {
-  from { opacity: 0; transform: translateX(16px); }
+  from { opacity: 0; transform: translateX(1rem); }
   to { opacity: 1; transform: translateX(0); }
 }
 
@@ -2196,8 +2202,8 @@ fieldset legend {
 .spinner {
   display: inline-block;
   will-change: transform;
-  width: 20px;
-  height: 20px;
+  width: 1.25rem;
+  height: 1.25rem;
   border: 2px solid var(--gray-200);
   border-top-color: var(--primary-600);
   border-radius: var(--radius-full);
@@ -2205,9 +2211,9 @@ fieldset legend {
 }
 
 .spinner-lg {
-  width: 32px;
-  height: 32px;
-  border-width: 3px;
+  width: 2rem;
+  height: 2rem;
+  border-width: 0.1875rem;
 }
 
 .spinner-inverse {
@@ -2241,7 +2247,7 @@ fieldset legend {
 }
 
 .skeleton-text {
-  height: 12px;
+  height: 0.75rem;
   margin-bottom: var(--space-2);
 }
 
@@ -2251,14 +2257,14 @@ fieldset legend {
 .skeleton-text.w-100 { width: 100%; }
 
 .skeleton-avatar {
-  width: 36px;
-  height: 36px;
+  width: 2.25rem;
+  height: 2.25rem;
   border-radius: var(--radius-full);
 }
 
 .skeleton-block {
   width: 100%;
-  height: 120px;
+  height: 7.5rem;
   border-radius: var(--radius-lg);
 }
 
@@ -2282,21 +2288,21 @@ fieldset legend {
   position: relative;
   display: flex;
   align-items: center;
-  min-width: 240px;
+  min-width: 15rem;
 }
 
 .search-bar__icon {
   position: absolute;
   left: var(--space-3);
-  width: 16px;
-  height: 16px;
+  width: 1rem;
+  height: 1rem;
   color: var(--text-tertiary);
   pointer-events: none;
 }
 
 .search-bar__input {
   width: 100%;
-  height: 38px;
+  height: 2.375rem;
   padding: 0 var(--space-3) 0 var(--space-9, 2.25rem);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
@@ -2314,8 +2320,8 @@ fieldset legend {
   position: absolute;
   right: var(--space-2);
   color: var(--text-tertiary);
-  width: 22px;
-  height: 22px;
+  width: 1.375rem;
+  height: 1.375rem;
   display: grid;
   place-items: center;
   border-radius: var(--radius-full);
@@ -2369,7 +2375,7 @@ fieldset legend {
 .tabs-pill {
   display: inline-flex;
   gap: var(--space-1);
-  padding: 3px;
+  padding: 0.1875rem;
   background: var(--gray-100);
   border-radius: var(--radius-md);
   border-bottom: none;
@@ -2403,7 +2409,7 @@ fieldset legend {
   position: absolute;
   top: calc(100% + var(--space-2));
   right: 0;
-  min-width: 200px;
+  min-width: 12.5rem;
   background: var(--surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -2463,7 +2469,7 @@ fieldset legend {
 }
 
 @keyframes dropdown-in {
-  from { opacity: 0; transform: translateY(-4px); }
+  from { opacity: 0; transform: translateY(-0.25rem); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -2478,7 +2484,7 @@ fieldset legend {
 
 .tooltip__bubble {
   position: absolute;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 0.375rem);
   left: 50%;
   transform: translateX(-50%);
   background: var(--gray-900);
@@ -2508,8 +2514,8 @@ fieldset legend {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 2.25rem;
+  height: 2.25rem;
   border-radius: var(--radius-full);
   background: var(--primary-100);
   color: var(--primary-700);
@@ -2525,9 +2531,9 @@ fieldset legend {
   object-fit: cover;
 }
 
-.avatar-sm { width: 28px; height: 28px; font-size: var(--fs-2xs); }
-.avatar-lg { width: 48px; height: 48px; font-size: var(--fs-sm); }
-.avatar-xl { width: 72px; height: 72px; font-size: var(--fs-lg); }
+.avatar-sm { width: 1.75rem; height: 1.75rem; font-size: var(--fs-2xs); }
+.avatar-lg { width: 3rem; height: 3rem; font-size: var(--fs-sm); }
+.avatar-xl { width: 4.5rem; height: 4.5rem; font-size: var(--fs-lg); }
 
 .avatar-group {
   display: flex;
@@ -2535,7 +2541,7 @@ fieldset legend {
 
 .avatar-group .avatar {
   border: 2px solid var(--surface);
-  margin-left: -10px;
+  margin-left: -0.625rem;
 }
 
 .avatar-group .avatar:first-child {
@@ -2557,8 +2563,8 @@ fieldset legend {
 }
 
 .empty-state__icon {
-  width: 56px;
-  height: 56px;
+  width: 3.5rem;
+  height: 3.5rem;
   border-radius: var(--radius-full);
   background: var(--gray-100);
   color: var(--text-tertiary);
@@ -2585,7 +2591,7 @@ fieldset legend {
    ========================================================================== */
 
 .receipt {
-  width: 320px;
+  width: 20rem;
   margin: 0 auto;
   background: var(--surface);
   padding: var(--space-6);
@@ -2600,8 +2606,8 @@ fieldset legend {
 }
 
 .receipt__logo {
-  width: 40px;
-  height: 40px;
+  width: 2.5rem;
+  height: 2.5rem;
   margin: 0 auto var(--space-2);
   border-radius: var(--radius-md);
   background: var(--primary-600);
@@ -2662,8 +2668,8 @@ fieldset legend {
 }
 
 .receipt__qr img {
-  width: 96px;
-  height: 96px;
+  width: 6rem;
+  height: 6rem;
 }
 
 .receipt__footer {
@@ -2679,7 +2685,7 @@ fieldset legend {
 
 .queue-board {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(16.25rem, 1fr));
   gap: var(--space-4);
   align-items: start;
 }
@@ -2690,7 +2696,7 @@ fieldset legend {
   border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 220px);
+  max-height: calc(100vh - 13.75rem);
 }
 
 .queue-column__header {
@@ -2813,8 +2819,8 @@ fieldset legend {
 }
 
 .chart-legend__swatch {
-  width: 8px;
-  height: 8px;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: var(--radius-full);
 }
 
@@ -2836,8 +2842,8 @@ fieldset legend {
 }
 
 .activity-item__icon {
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   border-radius: var(--radius-full);
   background: var(--primary-50);
   color: var(--primary-600);
@@ -2875,7 +2881,7 @@ fieldset legend {
 
 .patient-header__meta {
   flex: 1;
-  min-width: 200px;
+  min-width: 12.5rem;
 }
 
 .patient-header__name {
@@ -2906,7 +2912,7 @@ fieldset legend {
 
 .info-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
   gap: var(--space-4);
 }
 
@@ -2932,9 +2938,9 @@ fieldset legend {
 .timeline::before {
   content: "";
   position: absolute;
-  left: 5px;
-  top: 4px;
-  bottom: 4px;
+  left: 0.3125rem;
+  top: 0.25rem;
+  bottom: 0.25rem;
   width: 1px;
   background: var(--border-subtle);
 }
@@ -2947,10 +2953,10 @@ fieldset legend {
 .timeline-item::before {
   content: "";
   position: absolute;
-  left: -19px;
-  top: 4px;
-  width: 8px;
-  height: 8px;
+  left: -1.1875rem;
+  top: 0.25rem;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: var(--radius-full);
   background: var(--primary-600);
   border: 2px solid var(--surface);
@@ -2974,7 +2980,7 @@ fieldset legend {
 
 .vitals-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
   gap: var(--space-3);
 }
 
@@ -3070,8 +3076,8 @@ fieldset legend {
    ========================================================================== */
 
 .stock-meter {
-  width: 80px;
-  height: 6px;
+  width: 5rem;
+  height: 0.375rem;
   border-radius: var(--radius-full);
   background: var(--gray-150);
   overflow: hidden;
@@ -3089,7 +3095,7 @@ fieldset legend {
 .expiry-flag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 0.25rem;
   font-size: var(--fs-2xs);
   font-weight: var(--fw-medium);
   color: var(--warning-strong);
@@ -3337,6 +3343,11 @@ fieldset legend {
    ========================================================================== */
 
 @media print {
+  /* Print at true size regardless of the on-screen UI scale */
+  html {
+    font-size: 100%;
+  }
+
   .sidebar,
   .navbar,
   .page-header__actions,
@@ -3386,7 +3397,7 @@ fieldset legend {
 
 .skip-link {
   position: absolute;
-  top: -48px;
+  top: -3rem;
   left: var(--space-4);
   background: var(--primary-700);
   color: var(--text-inverse);
@@ -3404,10 +3415,10 @@ fieldset legend {
 .chart-tooltip {
   background: #fff;
   border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  padding: 8px 12px;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-  font-size: 13px;
+  border-radius: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  box-shadow: 0 2px 0.5rem rgba(0,0,0,0.08);
+  font-size: 0.8125rem;
 }
 .chart-tooltip__label {
   color: #6b7280;
@@ -3452,7 +3463,7 @@ fieldset legend {
     grid-template-columns: 1fr;
     gap: var(--space-3);
   }
-  
+
   .grid-2 {
     grid-template-columns: 1fr;
     gap: var(--space-3);
@@ -3482,7 +3493,7 @@ fieldset legend {
   background: var(--bg-primary);
   cursor: pointer;
   transition: all 0.2s;
-  min-width: 48px;
+  min-width: 3rem;
 }
 
 .tooth-btn:hover {
@@ -3522,8 +3533,8 @@ fieldset legend {
 .conversation-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--border-color);
   text-decoration: none;
   color: var(--text-color);
@@ -3545,14 +3556,14 @@ fieldset legend {
 }
 
 .conversation-item__avatar .avatar {
-  width: 40px;
-  height: 40px;
+  width: 2.5rem;
+  height: 2.5rem;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 0.875rem;
   background: var(--bg-secondary);
   color: var(--text-secondary);
 }
@@ -3578,12 +3589,12 @@ fieldset legend {
 
 .conversation-item__name {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 0.875rem;
   color: var(--text-color);
 }
 
 .conversation-item__time {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--text-tertiary);
   flex-shrink: 0;
 }
@@ -3591,8 +3602,8 @@ fieldset legend {
 .conversation-item__message {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -3608,13 +3619,13 @@ fieldset legend {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 10px;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: 0.625rem;
   background: var(--danger-strong);
   color: white;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -3624,23 +3635,23 @@ fieldset legend {
   scroll-behavior: smooth;
   background: var(--bg-secondary);
   border-radius: var(--radius);
-  height: 420px;
+  height: 26.25rem;
   overflow-y: auto;
-  padding: 12px;
+  padding: 0.75rem;
 }
 
 .chat-messages::-webkit-scrollbar {
-  width: 6px;
+  width: 0.375rem;
 }
 
 .chat-messages::-webkit-scrollbar-track {
   background: var(--bg-secondary);
-  border-radius: 3px;
+  border-radius: 0.1875rem;
 }
 
 .chat-messages::-webkit-scrollbar-thumb {
   background: var(--border-color);
-  border-radius: 3px;
+  border-radius: 0.1875rem;
 }
 
 .chat-messages::-webkit-scrollbar-thumb:hover {
@@ -3649,7 +3660,7 @@ fieldset legend {
 
 .message-row {
   display: flex;
-  margin-bottom: 8px;
+  margin-bottom: 0.5rem;
 }
 
 .message-row--mine {
@@ -3662,7 +3673,7 @@ fieldset legend {
 
 .message-bubble {
   max-width: 70%;
-  padding: 8px 12px;
+  padding: 0.5rem 0.75rem;
   border-radius: var(--radius);
   word-wrap: break-word;
 }
@@ -3678,35 +3689,35 @@ fieldset legend {
 }
 
 .message-bubble__sender {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--text-tertiary);
   margin-bottom: 2px;
   font-weight: 500;
 }
 
 .message-bubble__text {
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.5;
   color: var(--text-color);
 }
 
 .message-bubble__time {
-  font-size: 10px;
+  font-size: 0.625rem;
   color: var(--text-tertiary);
-  margin-top: 4px;
+  margin-top: 0.25rem;
   text-align: right;
 }
 
 /* ---------- Staff Directory ---------- */
 .avatar-initials {
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 600;
-  font-size: 12px;
+  font-size: 0.75rem;
   background: var(--primary-50);
   color: var(--primary-600);
   flex-shrink: 0;
@@ -3715,51 +3726,51 @@ fieldset legend {
 /* ---------- Mobile Responsive ---------- */
 @media (max-width: 768px) {
   .conversation-item {
-    padding: 10px 12px;
+    padding: 0.625rem 0.75rem;
   }
-  
+
   .conversation-item__avatar .avatar {
-    width: 36px;
-    height: 36px;
-    font-size: 12px;
+    width: 2.25rem;
+    height: 2.25rem;
+    font-size: 0.75rem;
   }
-  
+
   .conversation-item__name {
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
-  
+
   .conversation-item__message {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
-  
+
   .conversation-item__time {
-    font-size: 10px;
+    font-size: 0.625rem;
   }
-  
+
   .conversation-item__badge {
-    min-width: 18px;
-    height: 18px;
-    font-size: 10px;
-    padding: 0 5px;
+    min-width: 1.125rem;
+    height: 1.125rem;
+    font-size: 0.625rem;
+    padding: 0 0.3125rem;
   }
-  
+
   .chat-messages {
-    height: 320px !important;
+    height: 20rem !important;
   }
-  
+
   .message-bubble {
     max-width: 85%;
-    padding: 8px 10px;
+    padding: 0.5rem 0.625rem;
   }
-  
+
   .message-bubble__text {
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
-  
+
   .avatar-initials {
-    width: 28px;
-    height: 28px;
-    font-size: 10px;
+    width: 1.75rem;
+    height: 1.75rem;
+    font-size: 0.625rem;
   }
 }
 
@@ -3768,11 +3779,11 @@ fieldset legend {
   .message-bubble--theirs {
     background: var(--bg-secondary);
   }
-  
+
   .conversation-item:hover {
     background: var(--bg-hover-dark, #2d2d2d);
   }
-  
+
   .chat-messages::-webkit-scrollbar-track {
     background: var(--bg-secondary);
   }
@@ -3787,8 +3798,8 @@ fieldset legend {
   background: var(--color-primary, #2563eb);
   color: #fff;
   text-align: center;
-  padding: 8px 12px;
-  font-size: 13px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
   cursor: pointer;
 }
 
@@ -3808,10 +3819,10 @@ fieldset legend {
   background: none;
   border: none;
   color: var(--text-secondary, #6b7280);
-  font-size: 20px;
+  font-size: 1.25rem;
   cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 4px;
+  padding: 0.25rem 0.375rem;
+  border-radius: 0.25rem;
   transition: background 0.2s ease;
 }
 
@@ -3823,35 +3834,35 @@ fieldset legend {
 /* Badge Count */
 .notification-bell__badge {
   position: absolute;
-  top: -4px;
-  right: -4px;
+  top: -0.25rem;
+  right: -0.25rem;
   background: #dc2626;
   color: #ffffff;
   border-radius: 50%;
-  font-size: 10px;
+  font-size: 0.625rem;
   font-weight: 600;
-  padding: 2px 5px;
-  min-width: 18px;
-  height: 18px;
+  padding: 2px 0.3125rem;
+  min-width: 1.125rem;
+  height: 1.125rem;
   display: flex;
   align-items: center;
   justify-content: center;
   line-height: 1;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  box-shadow: 0 1px 0.1875rem rgba(0,0,0,0.2);
 }
 
 /* Dropdown */
 .notification-bell__dropdown {
   position: absolute;
   right: 0;
-  top: calc(100% + 4px);
-  width: 380px;
-  max-height: 440px;
+  top: calc(100% + 0.25rem);
+  width: 23.75rem;
+  max-height: 27.5rem;
   overflow-y: auto;
   background: #ffffff;
   border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  box-shadow: 0 8px 32px rgba(0,0,0,0.12);
+  border-radius: 0.5rem;
+  box-shadow: 0 0.5rem 2rem rgba(0,0,0,0.12);
   z-index: 1000;
 }
 
@@ -3860,14 +3871,14 @@ fieldset legend {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 14px;
+  padding: 0.625rem 0.875rem;
   border-bottom: 1px solid #e5e7eb;
   background: #f9fafb;
-  border-radius: 8px 8px 0 0;
+  border-radius: 0.5rem 0.5rem 0 0;
 }
 
 .notification-bell__header strong {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: #111827;
 }
@@ -3876,11 +3887,11 @@ fieldset legend {
   background: none;
   border: none;
   color: #3b82f6;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.25rem;
   transition: background 0.2s ease;
 }
 
@@ -3891,10 +3902,10 @@ fieldset legend {
 
 /* Notification Item */
 .notification-bell__item {
-  padding: 10px 14px;
+  padding: 0.625rem 0.875rem;
   border-bottom: 1px solid #f3f4f6;
   cursor: pointer;
-  border-left: 3px solid transparent;
+  border-left: 0.1875rem solid transparent;
   transition: background 0.15s ease;
   background: #ffffff;
 }
@@ -3927,47 +3938,47 @@ fieldset legend {
 /* Notification Content */
 .notification-bell__title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: #111827;
   margin-bottom: 2px;
 }
 
 .notification-bell__message {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: #6b7280;
-  margin-bottom: 4px;
+  margin-bottom: 0.25rem;
   line-height: 1.4;
 }
 
 .notification-bell__time {
-  font-size: 10px;
+  font-size: 0.625rem;
   color: #9ca3af;
 }
 
 .notification-bell__time i {
-  margin-right: 4px;
+  margin-right: 0.25rem;
 }
 
 /* Empty State */
 .notification-bell__empty {
-  padding: 20px;
+  padding: 1.25rem;
   text-align: center;
   color: #9ca3af;
-  font-size: 13px;
+  font-size: 0.8125rem;
   background: #ffffff;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 0.5rem 0.5rem;
 }
 
 .notification-bell__empty .icon {
-  font-size: 28px;
+  font-size: 1.75rem;
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 0.375rem;
   color: #d1d5db;
 }
 
 /* Scrollbar */
 .notification-bell__dropdown::-webkit-scrollbar {
-  width: 4px;
+  width: 0.25rem;
 }
 
 .notification-bell__dropdown::-webkit-scrollbar-track {
@@ -3986,29 +3997,29 @@ fieldset legend {
 /* Mobile */
 @media (max-width: 480px) {
   .notification-bell__dropdown {
-    width: calc(100vw - 20px);
-    right: -8px;
-    max-height: 380px;
+    width: calc(100vw - 1.25rem);
+    right: -0.5rem;
+    max-height: 23.75rem;
   }
-  
+
   .notification-bell__btn {
-    font-size: 18px;
-    padding: 2px 4px;
+    font-size: 1.125rem;
+    padding: 2px 0.25rem;
   }
-  
+
   .notification-bell__badge {
-    font-size: 9px;
-    min-width: 16px;
-    height: 16px;
-    padding: 1px 4px;
+    font-size: 0.5625rem;
+    min-width: 1rem;
+    height: 1rem;
+    padding: 1px 0.25rem;
   }
-  
+
   .notification-bell__title {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
-  
+
   .notification-bell__message {
-    font-size: 11px;
+    font-size: 0.6875rem;
   }
 }
 
@@ -4018,54 +4029,54 @@ fieldset legend {
     background: #1f2937;
     border-color: #374151;
   }
-  
+
   .notification-bell__header {
     background: #111827;
     border-color: #374151;
   }
-  
+
   .notification-bell__header strong {
     color: #f3f4f6;
   }
-  
+
   .notification-bell__mark-all:hover {
     background: #1e293b;
   }
-  
+
   .notification-bell__item {
     background: #1f2937;
     border-color: #374151;
   }
-  
+
   .notification-bell__item:hover {
     background: #111827;
   }
-  
+
   .notification-bell__title {
     color: #f3f4f6;
   }
-  
+
   .notification-bell__message {
     color: #9ca3af;
   }
-  
+
   .notification-bell__time {
     color: #6b7280;
   }
-  
+
   .notification-bell__empty {
     background: #1f2937;
     color: #6b7280;
   }
-  
+
   .notification-bell__empty .icon {
     color: #4b5563;
   }
-  
+
   .notification-bell__dropdown::-webkit-scrollbar-track {
     background: #111827;
   }
-  
+
   .notification-bell__dropdown::-webkit-scrollbar-thumb {
     background: #4b5563;
   }
@@ -4078,15 +4089,15 @@ fieldset legend {
 /* Container */
 .flash-notifications {
   position: fixed;
-  top: 16px;
+  top: 1rem;
   left: 50%;
   transform: translateX(-50%);
   z-index: 2000;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 380px;
-  max-width: calc(100vw - 20px);
+  gap: 0.5rem;
+  width: 23.75rem;
+  max-width: calc(100vw - 1.25rem);
   pointer-events: none;
 }
 
@@ -4098,9 +4109,9 @@ fieldset legend {
 .flash-notification {
   background: var(--surface-color, #ffffff);
   border: 1px solid var(--border-color, #e5e7eb);
-  border-radius: 8px;
-  padding: 12px 16px;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  box-shadow: 0 0.25rem 1rem rgba(0,0,0,0.12);
   cursor: pointer;
   animation: flashSlideIn 0.3s ease-out;
   transition: transform 0.2s ease, box-shadow 0.2s ease;
@@ -4108,27 +4119,27 @@ fieldset legend {
 
 .flash-notification:hover {
   transform: translateY(-2px);
-  box-shadow: 0 6px 24px rgba(0,0,0,0.16);
+  box-shadow: 0 0.375rem 1.5rem rgba(0,0,0,0.16);
 }
 
-/* Priority Colors - Using your consistent colors */
+/* Priority Colors */
 .flash-notification--critical {
-  border-left: 4px solid var(--danger-strong, #dc2626);
+  border-left: 0.25rem solid var(--danger-strong, #dc2626);
   background: var(--danger-soft, #fef2f2);
 }
 
 .flash-notification--high {
-  border-left: 4px solid var(--warning-strong, #f59e0b);
+  border-left: 0.25rem solid var(--warning-strong, #f59e0b);
   background: var(--warning-soft, #fffbeb);
 }
 
 .flash-notification--normal {
-  border-left: 4px solid var(--primary, #3b82f6);
+  border-left: 0.25rem solid var(--primary, #3b82f6);
   background: var(--primary-soft, #eff6ff);
 }
 
 .flash-notification--low {
-  border-left: 4px solid var(--text-tertiary, #9ca3af);
+  border-left: 0.25rem solid var(--text-tertiary, #9ca3af);
   background: var(--bg-secondary, #f9fafb);
 }
 
@@ -4137,21 +4148,21 @@ fieldset legend {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 .flash-notification__title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text-color, #111827);
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 .flash-notification__title i {
-  font-size: 16px;
+  font-size: 1rem;
 }
 
 /* Priority Icon Colors */
@@ -4176,8 +4187,8 @@ fieldset legend {
   border: none;
   color: var(--text-tertiary, #9ca3af);
   cursor: pointer;
-  font-size: 18px;
-  padding: 0 4px;
+  font-size: 1.125rem;
+  padding: 0 0.25rem;
   line-height: 1;
   transition: color 0.2s ease;
   flex-shrink: 0;
@@ -4189,18 +4200,18 @@ fieldset legend {
 
 /* Flash Message */
 .flash-notification__message {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-secondary, #6b7280);
-  margin-top: 4px;
+  margin-top: 0.25rem;
   line-height: 1.4;
-  padding-left: 28px;
+  padding-left: 1.75rem;
 }
 
 /* Animations */
 @keyframes flashSlideIn {
   from {
     opacity: 0;
-    transform: translateY(-20px) scale(0.95);
+    transform: translateY(-1.25rem) scale(0.95);
   }
   to {
     opacity: 1;
@@ -4215,7 +4226,7 @@ fieldset legend {
   }
   to {
     opacity: 0;
-    transform: translateY(-20px) scale(0.95);
+    transform: translateY(-1.25rem) scale(0.95);
   }
 }
 
@@ -4229,19 +4240,19 @@ fieldset legend {
     background: var(--surface-color, #1f2937);
     border-color: var(--border-color, #374151);
   }
-  
+
   .flash-notification--critical {
     background: var(--danger-soft, #1f2937);
   }
-  
+
   .flash-notification--high {
     background: var(--warning-soft, #1f2937);
   }
-  
+
   .flash-notification--normal {
     background: var(--primary-soft, #1f2937);
   }
-  
+
   .flash-notification--low {
     background: var(--bg-secondary, #1f2937);
   }
@@ -4250,25 +4261,25 @@ fieldset legend {
 /* Mobile */
 @media (max-width: 480px) {
   .flash-notifications {
-    width: calc(100vw - 20px);
-    top: 12px;
+    width: calc(100vw - 1.25rem);
+    top: 0.75rem;
   }
-  
+
   .flash-notification {
-    padding: 10px 14px;
+    padding: 0.625rem 0.875rem;
   }
-  
+
   .flash-notification__title {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
-  
+
   .flash-notification__title i {
-    font-size: 14px;
+    font-size: 0.875rem;
   }
-  
+
   .flash-notification__message {
-    font-size: 11px;
-    padding-left: 24px;
+    font-size: 0.6875rem;
+    padding-left: 1.5rem;
   }
 }
 
@@ -4293,7 +4304,7 @@ fieldset legend {
 
 .announcement-card:hover {
   border-color: var(--primary);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 2px 0.75rem rgba(0, 0, 0, 0.06);
   transform: translateY(-2px);
 }
 
@@ -4314,27 +4325,27 @@ fieldset legend {
 }
 
 .announcement-card__title {
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   margin: 0;
   color: var(--text-color);
 }
 
 .announcement-card__time {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-tertiary);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .announcement-card__meta {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-tertiary);
   margin-bottom: var(--space-2);
 }
 
 .announcement-card__event {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text-secondary);
   padding: var(--space-1) var(--space-2);
   background: var(--primary-soft);
@@ -4344,7 +4355,7 @@ fieldset legend {
 }
 
 .announcement-card__body {
-  font-size: 14px;
+  font-size: 0.875rem;
   color: var(--text-color);
   line-height: 1.6;
   margin-top: var(--space-2);
@@ -4357,7 +4368,7 @@ fieldset legend {
 
 .announcement-card__image img {
   max-width: 100%;
-  max-height: 300px;
+  max-height: 18.75rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-color);
 }
@@ -4366,21 +4377,21 @@ fieldset legend {
   .announcement-card {
     padding: var(--space-3);
   }
-  
+
   .announcement-card__header {
     flex-direction: column;
   }
-  
+
   .announcement-card__time {
     white-space: normal;
   }
-  
+
   .announcement-card__title {
-    font-size: 14px;
+    font-size: 0.875rem;
   }
-  
+
   .announcement-card__body {
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
 }
 
@@ -4404,14 +4415,14 @@ fieldset legend {
 }
 
 .comment-item__avatar .avatar {
-  width: 32px;
-  height: 32px;
+  width: 2rem;
+  height: 2rem;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 600;
-  font-size: 12px;
+  font-size: 0.75rem;
   background: var(--primary-50);
   color: var(--primary-600);
 }
@@ -4430,17 +4441,17 @@ fieldset legend {
 
 .comment-item__author {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text-color);
 }
 
 .comment-item__time {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--text-tertiary);
 }
 
 .comment-item__text {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text-color);
   line-height: 1.5;
 }
@@ -4466,7 +4477,7 @@ fieldset legend {
     grid-template-columns: 1fr;
     gap: var(--space-3);
   }
-  
+
   .grid-2 {
     grid-template-columns: 1fr;
     gap: var(--space-3);
@@ -4528,8 +4539,8 @@ fieldset legend {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 1.25rem;
+  height: 1.25rem;
   color: var(--text-tertiary);
   transition: transform var(--duration-fast) var(--ease-standard);
   flex-shrink: 0;
@@ -4578,11 +4589,11 @@ fieldset legend {
   from {
     opacity: 0;
     max-height: 0;
-    transform: translateY(-8px);
+    transform: translateY(-0.5rem);
   }
   to {
     opacity: 1;
-    max-height: 500px;
+    max-height: 31.25rem;
     transform: translateY(0);
   }
 }
@@ -4616,8 +4627,8 @@ fieldset legend {
 }
 
 .help-footer__channel-icon {
-  width: 36px;
-  height: 36px;
+  width: 2.25rem;
+  height: 2.25rem;
   border-radius: var(--radius-md);
   display: grid;
   place-items: center;
@@ -4657,7 +4668,7 @@ fieldset legend {
 /* Video Grid */
 .video-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
   gap: var(--space-4);
 }
 
@@ -4679,7 +4690,7 @@ fieldset legend {
 }
 
 .video-card:hover {
-  transform: translateY(-4px);
+  transform: translateY(-0.25rem);
   box-shadow: var(--shadow-md);
 }
 
@@ -4709,14 +4720,14 @@ fieldset legend {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: 56px;
-  height: 56px;
+  width: 3.5rem;
+  height: 3.5rem;
   background: rgba(255, 0, 0, 0.85);
   border-radius: var(--radius-full);
   display: grid;
   place-items: center;
   color: white;
-  font-size: 28px;
+  font-size: 1.75rem;
   transition: transform var(--duration-fast) var(--ease-standard),
               background var(--duration-fast) var(--ease-standard);
 }
@@ -4801,7 +4812,7 @@ fieldset legend {
 }
 
 .alert-icon {
-  font-size: 18px;
+  font-size: 1.125rem;
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -4858,13 +4869,13 @@ fieldset legend {
 /* Image Grid */
 .image-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(11.25rem, 1fr));
   gap: var(--space-3);
 }
 
 @media (max-width: 640px) {
   .image-grid {
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr));
   }
 }
 
@@ -4949,7 +4960,7 @@ fieldset legend {
 /* Info Grid in card */
 .info-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(8.75rem, 1fr));
   gap: var(--space-3);
 }
 
@@ -4974,7 +4985,7 @@ fieldset legend {
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   transition: border-color var(--duration-fast) var(--ease-standard);
-  height: 36px;
+  height: 2.25rem;
 }
 
 .navbar__branch-switcher:hover {
@@ -4983,7 +4994,7 @@ fieldset legend {
 
 .navbar__branch-icon {
   color: var(--text-tertiary);
-  font-size: 14px;
+  font-size: 0.875rem;
   flex-shrink: 0;
 }
 
@@ -5000,8 +5011,9 @@ fieldset legend {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737d89' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right center;
+  background-size: 0.75rem 0.75rem;
   padding-right: var(--space-5);
-  min-width: 160px;
+  min-width: 10rem;
 }
 
 .navbar__branch-select:hover {
@@ -5036,7 +5048,7 @@ fieldset legend {
 }
 
 .navbar__branch-badge i {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--primary-500);
 }
 
@@ -5044,7 +5056,7 @@ fieldset legend {
 @media (max-width: 768px) {
   .navbar__branch-switcher {
     padding: var(--space-1);
-    height: 32px;
+    height: 2rem;
   }
 
   .navbar__branch-icon {
@@ -5052,7 +5064,7 @@ fieldset legend {
   }
 
   .navbar__branch-select {
-    min-width: 120px;
+    min-width: 7.5rem;
     font-size: var(--fs-xs);
     padding-right: var(--space-4);
   }
@@ -5063,13 +5075,13 @@ fieldset legend {
   }
 
   .navbar__branch-badge i {
-    font-size: 11px;
+    font-size: 0.6875rem;
   }
 }
 
 @media (max-width: 480px) {
   .navbar__branch-select {
-    min-width: 100px;
+    min-width: 6.25rem;
     font-size: var(--fs-2xs);
   }
 
@@ -5108,10 +5120,12 @@ fieldset legend {
 /* Long lists: browser skips painting rows that are off-screen */
 .list-auto > * {
   content-visibility: auto;
-  contain-intrinsic-size: auto 64px;
+  contain-intrinsic-size: auto 4rem;
 }
 
-/* Tap targets on coarse pointers (phones, tablets) */
+/* Tap targets on coarse pointers (phones, tablets).
+   Kept at a true 44px minimum regardless of UI scale, because the html
+   font-size is 80% (2.75rem would be only ~35px). */
 @media (pointer: coarse) {
   .btn,
   .tabs__item,
@@ -5150,9 +5164,9 @@ fieldset legend {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 16px;
-  height: 16px;
-  margin: -8px 0 0 -8px;
+  width: 1rem;
+  height: 1rem;
+  margin: -0.5rem 0 0 -0.5rem;
   border: 2px solid rgba(255, 255, 255, 0.35);
   border-top-color: #fff;
   border-radius: var(--radius-full);
@@ -5174,7 +5188,7 @@ fieldset legend {
   top: 0;
   left: 0;
   right: 0;
-  height: 3px;
+  height: 0.1875rem;
   z-index: calc(var(--z-toast) + 10);
   overflow: hidden;
   opacity: 0;
@@ -5243,10 +5257,10 @@ fieldset legend {
 }
 
 /* ---- Skeleton variants (shimmer is defined in §15) ---- */
-.skeleton-title { height: 20px; width: 40%; margin-bottom: var(--space-3); }
-.skeleton-button { height: 38px; width: 110px; border-radius: var(--radius-md); }
-.skeleton-card { height: 96px; border-radius: var(--radius-lg); }
-.skeleton-line-sm { height: 10px; width: 60%; }
+.skeleton-title { height: 1.25rem; width: 40%; margin-bottom: var(--space-3); }
+.skeleton-button { height: 2.375rem; width: 6.875rem; border-radius: var(--radius-md); }
+.skeleton-card { height: 6rem; border-radius: var(--radius-lg); }
+.skeleton-line-sm { height: 0.625rem; width: 60%; }
 
 .skeleton-table-row {
   display: grid;
@@ -5255,7 +5269,7 @@ fieldset legend {
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
 }
-.skeleton-table-row .skeleton { height: 14px; }
+.skeleton-table-row .skeleton { height: 0.875rem; }
 
 @media (max-width: 640px) {
   .skeleton-table-row { grid-template-columns: 2fr 1fr; }
