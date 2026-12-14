@@ -80,9 +80,6 @@ export default function Login() {
 
       <form onSubmit={handleSubmit}>
         <div className="field">
-          <label className="field-label" htmlFor="username">
-            Username
-          </label>
           <div className="input-icon-wrap">
             <i className="bi bi-person icon" aria-hidden="true" />
             <input
@@ -90,6 +87,8 @@ export default function Login() {
               type="text"
               className="input"
               placeholder="Enter your username"
+              aria-label="Username"
+              autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               disabled={loading}
@@ -99,9 +98,6 @@ export default function Login() {
         </div>
 
         <div className="field">
-          <label className="field-label" htmlFor="password">
-            Password
-          </label>
           <div className="input-icon-wrap" style={{ position: "relative" }}>
             <i className="bi bi-lock icon" aria-hidden="true" />
             <input
@@ -109,6 +105,8 @@ export default function Login() {
               type={showPassword ? "text" : "password"}
               className="input"
               placeholder="Enter your password"
+              aria-label="Password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={loading}
