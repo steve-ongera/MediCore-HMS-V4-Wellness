@@ -21,6 +21,7 @@ import {
   deleteRadiologyOrder,
   getRadiologyTestCatalog,
   getVisit,
+  getPatient,
   getPatientBilling,
 } from "../../services/api";
 import LoadingSpinner from "../../components/LoadingSpinner";
@@ -95,6 +96,10 @@ const LAYOUT_CSS = `
   gap: var(--space-4, 1rem);
 }
 .cd-sidebar > .card { flex-shrink: 0; }
+
+/* Patient detail rows */
+.cd-allergies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.cd-info-wrap { word-break: break-word; }
 
 /* Billing card rows */
 .ed-row {
@@ -203,6 +208,39 @@ const fieldsFrom = (cons) =>
   }, {});
 
 const humanize = (value) => (value ? value.replace(/_/g, " ") : "—");
+
+// ---------------------------------------------------------------------------
+// Patient detail helpers (used by the sidebar card and the PDF)
+// ---------------------------------------------------------------------------
+const GENDER_LABELS = { MALE: "Male", FEMALE: "Female", OTHER: "Other" };
+
+const genderLabel = (g) => (g ? GENDER_LABELS[String(g).toUpperCase()] || humanize(String(g).toLowerCase()) : "");
+
+// "34 yrs · Female" (either part may be missing)
+const ageGenderText = (p) => {
+  if (!p) return "—";
+  const parts = [];
+  if (p.age !== null && p.age !== undefined && p.age !== "") parts.push(`${p.age} yrs`);
+  const g = genderLabel(p.gender);
+  if (g) parts.push(g);
+  return parts.length ? parts.join(" · ") : "—";
+};
+
+// "Jane Doe (Sister) · 0712 345 678"
+const contactText = (name, relationship, phone) => {
+  if (!name && !phone) return "";
+  const who = [name, relationship ? `(${relationship})` : ""].filter(Boolean).join(" ");
+  return [who, phone].filter(Boolean).join(" · ");
+};
+
+// "Penicillin (Severe), Latex (Mild)"
+const allergiesText = (p) => {
+  const list = p?.allergies || [];
+  if (!list.length) return "None recorded";
+  return list
+    .map((a) => (a.severity ? `${a.substance} (${humanize(a.severity.toLowerCase())})` : a.substance))
+    .join(", ");
+};
 
 // A prescription counts as "already billed" once pharmacy has dispensed it
 // (or the API tells us it has an invoice). Anything else is prescribed but
@@ -318,8 +356,9 @@ export default function ConsultationDetail() {
   const [busy, setBusy] = useState(false);
   const [confirmItem, setConfirmItem] = useState(null); // { title, message, onConfirm }
 
-  // Patient billing (sidebar card + printed PDF)
+  // Patient record (phone, age, allergies, ...) + billing (sidebar card + printed PDF)
   const [patientId, setPatientId] = useState(null);
+  const [patient, setPatient] = useState(null);
   const [billing, setBilling] = useState([]);
   const [billingScope, setBillingScope] = useState("all"); // "all" | "visit"
 
@@ -388,15 +427,26 @@ export default function ConsultationDetail() {
     }
   };
 
+  // Loads the patient's record (phone, age, gender, national ID, allergies...).
+  // Own try/catch: a failure here only shows a toast, the page keeps working.
+  const loadPatient = async (pid) => {
+    try {
+      const data = await getPatient(pid);
+      setPatient(data);
+    } catch (err) {
+      toast.error(err.message || "Failed to load patient details");
+    }
+  };
+
   // The consultation only knows its visit id, so look the visit up to get the
-  // patient, then load that patient's billing.
+  // patient, then load that patient's record and billing together.
   const initBilling = async (cons) => {
     try {
       const visit = await getVisit(cons.visit);
       setPatientId(visit.patient);
-      await loadBilling(visit.patient);
+      await Promise.all([loadPatient(visit.patient), loadBilling(visit.patient)]);
     } catch (err) {
-      toast.error(err.message || "Failed to load billing");
+      toast.error(err.message || "Failed to load patient details");
     }
   };
 
@@ -730,27 +780,55 @@ export default function ConsultationDetail() {
       );
 
       // ---- Patient summary: bordered table with grey label cells ----
+      // Make sure we have the patient record; fetch it now if the page load missed it.
+      let pt = patient;
+      if (!pt && patientId) {
+        try {
+          pt = await getPatient(patientId);
+        } catch (e) {
+          console.warn("Could not load patient for PDF:", e);
+        }
+      }
+
+      const nextOfKin = contactText(pt?.next_of_kin_name, pt?.next_of_kin_relationship, pt?.next_of_kin_phone);
+      const guardian = contactText(pt?.guardian_name, pt?.guardian_relationship, pt?.guardian_phone);
+
+      const summaryBody = [
+        ["Patient", consultation.patient_name || "—", "Hospital No.", pt?.hospital_number || "—"],
+        ["Age / Gender", ageGenderText(pt), "Phone", pt?.phone || "—"],
+        ["National ID", pt?.national_id || "—", "Address", pt?.address || "—"],
+      ];
+      if (nextOfKin || guardian) {
+        summaryBody.push(["Next of Kin", nextOfKin || "—", "Guardian", guardian || "—"]);
+      }
+      summaryBody.push(
+        [
+          "Attending Doctor",
+          consultation.doctor_name || "—",
+          "Status",
+          humanize(consultation.status),
+        ],
+        [
+          "Visit Reference",
+          consultation.visit || "—",
+          "Started",
+          consultation.started_at ? formatDate(consultation.started_at) : "—",
+        ],
+        [
+          "Allergies",
+          allergiesText(pt),
+          "Completed",
+          consultation.completed_at ? formatDate(consultation.completed_at) : "—",
+        ]
+      );
+
       const labelW = 32;
       const valW = (cw - labelW * 2) / 2;
       autoTable(doc, {
         startY: 46,
         margin: { left: M, right: M },
         theme: "grid",
-        body: [
-          ["Patient", consultation.patient_name || "—", "Status", humanize(consultation.status)],
-          [
-            "Attending Doctor",
-            consultation.doctor_name || "—",
-            "Started",
-            consultation.started_at ? formatDate(consultation.started_at) : "—",
-          ],
-          [
-            "Visit Reference",
-            consultation.visit || "—",
-            "Completed",
-            consultation.completed_at ? formatDate(consultation.completed_at) : "—",
-          ],
-        ],
+        body: summaryBody,
         styles: {
           font: "helvetica",
           fontSize: 8,
@@ -1141,6 +1219,18 @@ export default function ConsultationDetail() {
   const billTotal = billedTotal + pendingRxTotal;
   const billOutstanding = billTotal - billPaid;
 
+  // ---- Patient detail values for the sidebar ----
+  const sidebarNextOfKin = contactText(
+    patient?.next_of_kin_name,
+    patient?.next_of_kin_relationship,
+    patient?.next_of_kin_phone
+  );
+  const sidebarGuardian = contactText(
+    patient?.guardian_name,
+    patient?.guardian_relationship,
+    patient?.guardian_phone
+  );
+
   const AddButton = ({ onClick, children }) => (
     <button type="button" className="btn btn-primary btn-sm" onClick={onClick} disabled={busy}>
       <i className="bi bi-plus-lg me-1"></i> {children}
@@ -1155,7 +1245,16 @@ export default function ConsultationDetail() {
         <div>
           <div className="page-eyebrow">Doctor</div>
           <h1 className="page-title">{consultation.patient_name}</h1>
-          <p className="page-subtitle">Consultation on {formatDate(consultation.started_at)}</p>
+          <p className="page-subtitle">
+            Consultation on {formatDate(consultation.started_at)}
+            {patient && (
+              <>
+                {" · "}
+                {ageGenderText(patient)}
+                {patient.phone ? ` · ${patient.phone}` : ""}
+              </>
+            )}
+          </p>
         </div>
         <div className="page-header__actions">
           <StatusBadge status={consultation.status} />
@@ -1224,12 +1323,70 @@ export default function ConsultationDetail() {
                 {initials(consultation.patient_name) || "?"}
               </span>
               <h5 className="mb-0">{consultation.patient_name}</h5>
-              <p className="text-muted text-sm">@{consultation.visit || "No visit"}</p>
+              <p className="text-muted text-sm">
+                {patient?.hospital_number ? patient.hospital_number : `@${consultation.visit || "No visit"}`}
+              </p>
               <div className="flex justify-content-center gap-2" style={{ flexWrap: "wrap" }}>
                 <StatusBadge status={consultation.status} />
               </div>
               <hr />
               <div className="text-start">
+                {/* ---- Patient details ---- */}
+                <div className="info-item">
+                  <div className="info-item__label">Age / Gender</div>
+                  <div className="info-item__value">{patient ? ageGenderText(patient) : "—"}</div>
+                </div>
+                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
+                  <div className="info-item__label">Phone</div>
+                  <div className="info-item__value">
+                    {patient?.phone ? <a href={`tel:${patient.phone}`}>{patient.phone}</a> : "—"}
+                  </div>
+                </div>
+                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
+                  <div className="info-item__label">National ID</div>
+                  <div className="info-item__value">{patient?.national_id || "—"}</div>
+                </div>
+                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
+                  <div className="info-item__label">Address</div>
+                  <div className="info-item__value cd-info-wrap">{patient?.address || "—"}</div>
+                </div>
+                {sidebarNextOfKin && (
+                  <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
+                    <div className="info-item__label">Next of Kin</div>
+                    <div className="info-item__value cd-info-wrap">{sidebarNextOfKin}</div>
+                  </div>
+                )}
+                {sidebarGuardian && (
+                  <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
+                    <div className="info-item__label">Guardian</div>
+                    <div className="info-item__value cd-info-wrap">{sidebarGuardian}</div>
+                  </div>
+                )}
+                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
+                  <div className="info-item__label">Allergies</div>
+                  <div className="info-item__value">
+                    {patient?.allergies?.length ? (
+                      <div className="cd-allergies">
+                        {patient.allergies.map((a) => (
+                          <span
+                            key={a.id}
+                            className="badge badge-danger"
+                            title={a.reaction || ""}
+                          >
+                            {a.substance}
+                            {a.severity ? ` (${humanize(a.severity.toLowerCase())})` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-tertiary">None recorded</span>
+                    )}
+                  </div>
+                </div>
+
+                <hr />
+
+                {/* ---- Consultation details ---- */}
                 <div className="info-item">
                   <div className="info-item__label">Doctor</div>
                   <div className="info-item__value">{consultation.doctor_name || "—"}</div>
