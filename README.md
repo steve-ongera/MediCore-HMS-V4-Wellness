@@ -4,7 +4,7 @@
 
 © 2026 Steve Ongera. All rights reserved.
 
-A comprehensive, multi-tenant-capable Hospital Management Information System built for Kenyan Level 2–5 facilities and hospital groups. Backend: Django REST Framework across 45+ focused apps. Frontend: React (Vite), one route tree, one `services/api.js`.
+A comprehensive, multi-tenant-capable Hospital Management Information System built for Kenyan Level 2–5 facilities and hospital groups. Backend: Django REST Framework across 45+ focused apps. Frontend: React (Vite), one  route tree, one `services/api.js`.
 
 ---
 
