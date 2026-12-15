@@ -29,9 +29,13 @@
  *   readability only.
  *
  * NOTE FOR REVIEWERS
- *   This file was reorganised for readability only. No path, component or
- *   role rule was changed. Known oddities are flagged with "NOTE:" comments
- *   rather than silently fixed.
+ *   Latest change: Doctors now have explicit access (and sidebar links) to the
+ *   major analytics reports (Daily OPD, Revenue, Drug Consumption, Disease
+ *   Statistics), to Pharmacy Inventory, and to ICD-10 Codes. `allow()` already
+ *   granted doctors blanket access, so ROLES.DOCTOR is added explicitly on
+ *   those routes purely to document intent and keep this file in sync with the
+ *   Sidebar. Known oddities are flagged with "NOTE:" comments rather than
+ *   silently fixed.
  */
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "./context/AuthContext.jsx";
@@ -386,6 +390,11 @@ import Subscriptions from "./pages/support/Subscriptions.jsx";
 // Result: [CASHIER, ACCOUNTANT, NURSE, RECEPTIONIST, DOCTOR]  (de-duplicated)
 //
 // To change who gets blanket access, edit FULL_ACCESS_ROLES only.
+//
+// Routes the Doctor sidebar links to (analytics reports, pharmacy inventory,
+// ICD-10 codes) list ROLES.DOCTOR explicitly as well. That is redundant with
+// FULL_ACCESS_ROLES today, but it keeps those routes correct if blanket access
+// is ever narrowed, and mirrors the `roles` declared in the Sidebar.
 const FULL_ACCESS_ROLES = [ROLES.NURSE, ROLES.RECEPTIONIST, ROLES.DOCTOR];
 const allow = (...roles) => [...new Set([...roles, ...FULL_ACCESS_ROLES])];
 
@@ -539,7 +548,8 @@ export default function App() {
         <Route path="/pharmacy/emergency-orders" element={<ProtectedRoute allowedRoles={allow(ROLES.PHARMACIST)}><EmergencyMedicineOrders /></ProtectedRoute>} />
         <Route path="/suppliers" element={<ProtectedRoute allowedRoles={allow(ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER)}><Suppliers /></ProtectedRoute>} />
 
-        <Route path="/inventory" element={<ProtectedRoute allowedRoles={allow(ROLES.PHARMACIST, ROLES.ACCOUNTANT)}><Inventory /></ProtectedRoute>} />
+        {/* Pharmacy inventory — Pharmacist, Accountant and Doctor (Doctor sees it under Pharmacy in the sidebar) */}
+        <Route path="/inventory" element={<ProtectedRoute allowedRoles={allow(ROLES.PHARMACIST, ROLES.ACCOUNTANT, ROLES.DOCTOR)}><Inventory /></ProtectedRoute>} />
 
         {/* Stock control (multi-store locations, transfers, counts) */}
         <Route path="/stockcontrol/locations" element={<ProtectedRoute allowedRoles={allow(ROLES.PHARMACIST, ROLES.SUPER_ADMIN)}><StoreLocations /></ProtectedRoute>} />
@@ -550,14 +560,18 @@ export default function App() {
 
         {/* ===============================================================
             GENERAL REPORTS
+            Doctors are explicitly allowed on the four major analytics reports
+            linked from their sidebar: Daily OPD, Revenue, Drug Consumption
+            and Disease Statistics. (IPD / MCH stay Accountant + Super Admin
+            in the sidebar; they are reachable by URL via allow().)
             =============================================================== */}
         <Route path="/reports" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><Reports /></ProtectedRoute>} />
-        <Route path="/reports/opd-daily" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><DailyOPDReport /></ProtectedRoute>} />
+        <Route path="/reports/opd-daily" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.DOCTOR)}><DailyOPDReport /></ProtectedRoute>} />
         <Route path="/reports/ipd" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><IPDReport /></ProtectedRoute>} />
         <Route path="/reports/mch" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><MCHReport /></ProtectedRoute>} />
-        <Route path="/reports/revenue" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><RevenueReport /></ProtectedRoute>} />
-        <Route path="/reports/drug-consumption" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><DrugConsumptionReport /></ProtectedRoute>} />
-        <Route path="/reports/disease-statistics" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN)}><DiseaseStatisticsReport /></ProtectedRoute>} />
+        <Route path="/reports/revenue" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.DOCTOR)}><RevenueReport /></ProtectedRoute>} />
+        <Route path="/reports/drug-consumption" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.DOCTOR)}><DrugConsumptionReport /></ProtectedRoute>} />
+        <Route path="/reports/disease-statistics" element={<ProtectedRoute allowedRoles={allow(ROLES.ACCOUNTANT, ROLES.SUPER_ADMIN, ROLES.DOCTOR)}><DiseaseStatisticsReport /></ProtectedRoute>} />
 
         {/* ===============================================================
             ADMINISTRATION, SETTINGS & SECURITY
@@ -570,7 +584,8 @@ export default function App() {
         <Route path="/departments" element={<ProtectedRoute allowedRoles={allow(ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER)}><Departments /></ProtectedRoute>} />
         <Route path="/audit-logs" element={<ProtectedRoute allowedRoles={allow(ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER)}><AuditLog /></ProtectedRoute>} />
         <Route path="/settings/test-catalog" element={<ProtectedRoute allowedRoles={allow(ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER)}><TestCatalog /></ProtectedRoute>} />
-        <Route path="/settings/icd10-codes" element={<ProtectedRoute allowedRoles={allow(ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER)}><ICD10Management /></ProtectedRoute>} />
+        {/* ICD-10 codes — Doctors use this for diagnosis coding, so they get a sidebar link under Clinical */}
+        <Route path="/settings/icd10-codes" element={<ProtectedRoute allowedRoles={allow(ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER, ROLES.DOCTOR)}><ICD10Management /></ProtectedRoute>} />
 
         {/* Security monitoring */}
         <Route path="/settings/sessions" element={<ProtectedRoute allowedRoles={allow(ROLES.SUPER_ADMIN, ROLES.IT_SUPPORT_OFFICER)}><DeviceSessionMonitoring /></ProtectedRoute>} />

@@ -49,7 +49,8 @@ const NAV_GROUPS = [
       { to: "/nurse", label: "Triage / Vitals", icon: "bi-heart-pulse", roles: [ ROLES.NURSE, ROLES.DOCTOR] },
       { to: "/doctor", label: "My Queue", icon: "bi-clipboard2-pulse", roles: [ROLES.DOCTOR] },
       { to: "/doctor/consultations", label: "Consultations", icon: "bi-journal-medical", roles: [ROLES.DOCTOR] },
-
+      // Doctors use the ICD-10 code list for diagnosis coding
+      { to: "/settings/icd10-codes", label: "ICD-10 Codes", icon: "bi-clipboard2-data", roles: [ROLES.DOCTOR] },
     ],
   },
   {
@@ -105,8 +106,9 @@ const NAV_GROUPS = [
       { to: "/pharmacy", label: "Pharmacy", icon: "bi-capsule" },
       { to: "/pharmacy/admission-orders", label: "Admission Medicine Orders", icon: "bi-hospital" },
       { to: "/pharmacy/emergency-orders", label: "Emergency Medicine Orders", icon: "bi-heart-pulse-fill" },
+      // Pharmacist and Doctor (pharmacy inventory)
+      { to: "/inventory", label: "Inventory", icon: "bi-box-seam", roles: [ROLES.PHARMACIST, ROLES.DOCTOR] },
       // Pharmacist / Procurement only
-      { to: "/inventory", label: "Inventory", icon: "bi-box-seam", roles: [ROLES.PHARMACIST] },
       { to: "/suppliers", label: "Suppliers", icon: "bi-truck", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
       { to: "/pharmacy/reports", label: "My Reports", icon: "bi-graph-up", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
       { to: "/pharmacy/alerts", label: "Expiry & Stock Alerts", icon: "bi-exclamation-triangle", roles: [ROLES.PHARMACIST, ROLES.PROCUREMENT_OFFICER] },
@@ -136,12 +138,14 @@ const NAV_GROUPS = [
     ],
   },
   {
+    // Accountants see every report; Doctors see the four major ones
+    // (Daily OPD, Revenue, Drug Consumption, Disease Statistics).
     label: "Analytics Reports",
-    roles: [ROLES.ACCOUNTANT],
+    roles: [ROLES.ACCOUNTANT, ROLES.DOCTOR],
     links: [
       { to: "/reports/opd-daily", label: "Daily OPD Report", icon: "bi-clipboard2-pulse" },
-      { to: "/reports/ipd", label: "IPD Report", icon: "bi-hospital" },
-      { to: "/reports/mch", label: "MCH Report", icon: "bi-heart" },
+      { to: "/reports/ipd", label: "IPD Report", icon: "bi-hospital", roles: [ROLES.ACCOUNTANT] },
+      { to: "/reports/mch", label: "MCH Report", icon: "bi-heart", roles: [ROLES.ACCOUNTANT] },
       { to: "/reports/revenue", label: "Revenue Report", icon: "bi-cash-coin" },
       { to: "/reports/drug-consumption", label: "Drug Consumption", icon: "bi-capsule" },
       { to: "/reports/disease-statistics", label: "Disease Statistics", icon: "bi-clipboard2-data" },
@@ -419,6 +423,7 @@ const ROLE_GROUP_PRIORITY = {
     "Front Desk",
     "Clinical",
     "Pharmacy",
+    "Analytics Reports",
     "Billing",
     "Emergency",
     "Inpatient",
