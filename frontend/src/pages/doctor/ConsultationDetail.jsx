@@ -667,12 +667,13 @@ export default function ConsultationDetail() {
     );
 
   // ---------------------------------------------------------------------
-  // PDF
+  // PDF  (auto-fit: if the report is N pages (N >= 2), shrink it to N-1)
   // ---------------------------------------------------------------------
   const handleDownloadPdf = async () => {
     if (!consultation) return;
     setDownloading(true);
     try {
+      // ---------- 1. Gather everything async ONCE ----------
       const [logoLeft, logoRight] = await Promise.all([
         loadLogoDataUrl(PDF_LOGOS.left),
         loadLogoDataUrl(PDF_LOGOS.right),
@@ -694,92 +695,6 @@ export default function ConsultationDetail() {
       ].join("|");
       const qrDataUrl = await generateQrCodeDataUrl(qrPayload);
 
-      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-      const pageWidth = doc.internal.pageSize.getWidth(); // 210
-      const pageHeight = doc.internal.pageSize.getHeight(); // 297
-      const M = 12; // page margin
-      const cw = pageWidth - M * 2; // content width
-      const footerLineY = pageHeight - 14;
-      const bottomLimit = pageHeight - 22; // content never runs into the footer
-      const year = new Date().getFullYear();
-
-      let y = 0;
-      const ensureSpace = (needed) => {
-        if (y + needed > bottomLimit) {
-          doc.addPage();
-          y = 18;
-        }
-      };
-
-      // ---- Header: logo at the far LEFT, logo at the far RIGHT,
-      //      clinic details centred between them ----
-      const LOGO_TOP = 9;
-      const LOGO_MAX_H = 21;
-      const LOGO_MAX_W = 34;
-
-      const drawLogo = (logo, side) => {
-        if (!logo?.dataUrl) return;
-        let h = LOGO_MAX_H;
-        let w = h * logo.ratio;
-        if (w > LOGO_MAX_W) {
-          w = LOGO_MAX_W;
-          h = w / logo.ratio;
-        }
-        const x = side === "left" ? M : pageWidth - M - w;
-        const yPos = LOGO_TOP + (LOGO_MAX_H - h) / 2; // vertically centre each logo
-        doc.addImage(logo.dataUrl, "PNG", x, yPos, w, h);
-      };
-
-      drawLogo(logoLeft, "left");
-      drawLogo(logoRight, "right");
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(18);
-      doc.setTextColor(...PDF_NAVY);
-      doc.text(CLINIC.name, pageWidth / 2, 16, { align: "center" });
-
-      if (CLINIC.subtitle) {
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(9.5);
-        doc.setTextColor(...PDF_NAVY);
-        doc.text(CLINIC.subtitle, pageWidth / 2, 21.5, { align: "center" });
-      }
-
-      // Address and contact on separate lines so they never run under the logos
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(8);
-      doc.setTextColor(...PDF_BLACK);
-      doc.text(CLINIC.addressLine1, pageWidth / 2, 26, { align: "center" });
-      doc.text(CLINIC.addressLine2, pageWidth / 2, 29.5, { align: "center" });
-
-      if (CLINIC.motto) {
-        doc.setFont("helvetica", "italic");
-        doc.setFontSize(7.5);
-        doc.setTextColor(110, 110, 110);
-        doc.text(CLINIC.motto, pageWidth / 2, 33, { align: "center" });
-      }
-
-      doc.setDrawColor(...PDF_NAVY);
-      doc.setLineWidth(0.6);
-      doc.line(M, 35.5, pageWidth - M, 35.5);
-
-      // ---- Title (generated date sits on the right of the title row) ----
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10.5);
-      doc.setTextColor(...PDF_NAVY);
-      doc.text("CONSULTATION REPORT", pageWidth / 2, 42, { align: "center" });
-
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7);
-      doc.setTextColor(110, 110, 110);
-      doc.text(
-        `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
-        pageWidth - M,
-        42,
-        { align: "right" }
-      );
-
-      // ---- Patient summary: bordered table with grey label cells ----
       // Make sure we have the patient record; fetch it now if the page load missed it.
       let pt = patient;
       if (!pt && patientId) {
@@ -790,180 +705,7 @@ export default function ConsultationDetail() {
         }
       }
 
-      const nextOfKin = contactText(pt?.next_of_kin_name, pt?.next_of_kin_relationship, pt?.next_of_kin_phone);
-      const guardian = contactText(pt?.guardian_name, pt?.guardian_relationship, pt?.guardian_phone);
-
-      const summaryBody = [
-        ["Patient", consultation.patient_name || "—", "Hospital No.", pt?.hospital_number || "—"],
-        ["Age / Gender", ageGenderText(pt), "Phone", pt?.phone || "—"],
-        ["National ID", pt?.national_id || "—", "Address", pt?.address || "—"],
-      ];
-      if (nextOfKin || guardian) {
-        summaryBody.push(["Next of Kin", nextOfKin || "—", "Guardian", guardian || "—"]);
-      }
-      summaryBody.push(
-        [
-          "Attending Doctor",
-          consultation.doctor_name || "—",
-          "Status",
-          humanize(consultation.status),
-        ],
-        [
-          "Visit Reference",
-          consultation.visit || "—",
-          "Started",
-          consultation.started_at ? formatDate(consultation.started_at) : "—",
-        ],
-        [
-          "Allergies",
-          allergiesText(pt),
-          "Completed",
-          consultation.completed_at ? formatDate(consultation.completed_at) : "—",
-        ]
-      );
-
-      const labelW = 32;
-      const valW = (cw - labelW * 2) / 2;
-      autoTable(doc, {
-        startY: 46,
-        margin: { left: M, right: M },
-        theme: "grid",
-        body: summaryBody,
-        styles: {
-          font: "helvetica",
-          fontSize: 8,
-          cellPadding: 1.8,
-          lineColor: PDF_BORDER,
-          lineWidth: 0.2,
-          textColor: PDF_BLACK,
-          overflow: "linebreak",
-        },
-        columnStyles: {
-          0: { fontStyle: "bold", cellWidth: labelW, fillColor: PDF_GREY },
-          1: { cellWidth: valW },
-          2: { fontStyle: "bold", cellWidth: labelW, fillColor: PDF_GREY },
-          3: { cellWidth: valW },
-        },
-      });
-      y = doc.lastAutoTable.finalY + 8;
-
-      // ---- Section heading: bold navy title + thin rule ----
-      const sectionHeading = (title) => {
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(9.5);
-        doc.setTextColor(...PDF_NAVY);
-        doc.text(title.toUpperCase(), M, y);
-        doc.setDrawColor(...PDF_BORDER);
-        doc.setLineWidth(0.2);
-        doc.line(M, y + 1.8, pageWidth - M, y + 1.8);
-      };
-
-      const addSection = (title, content) => {
-        ensureSpace(16);
-        sectionHeading(title);
-        y += 6.5;
-
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(8.5);
-        doc.setTextColor(...PDF_BLACK);
-        const text = content && content.trim() ? content : "None recorded";
-        const lines = doc.splitTextToSize(text, cw);
-        const lineH = 4.2;
-        // Write the lines one by one so long notes flow across pages cleanly
-        lines.forEach((line) => {
-          ensureSpace(lineH + 2);
-          doc.text(line, M, y);
-          y += lineH;
-        });
-        y += 6;
-      };
-
-      const addTableSection = (title, head, body) => {
-        ensureSpace(24);
-        sectionHeading(title);
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          margin: { top: 14, left: M, right: M, bottom: 22 },
-          head: [head],
-          body,
-          theme: "grid",
-          styles: {
-            font: "helvetica",
-            fontSize: 8,
-            cellPadding: 1.8,
-            lineColor: [191, 191, 191],
-            lineWidth: 0.2,
-            textColor: PDF_BLACK,
-            overflow: "linebreak",
-          },
-          headStyles: { fillColor: PDF_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: PDF_NAVY },
-          alternateRowStyles: { fillColor: PDF_GREY },
-        });
-        y = doc.lastAutoTable.finalY + 8;
-      };
-
-      addSection("Chief Complaint", consultation.chief_complaint);
-      addSection("History of Present Illness", consultation.history_of_present_illness);
-      addSection("Physical Examination", consultation.physical_examination);
-      addSection("Treatment Plan", consultation.treatment_plan);
-      addSection("Clinical Notes", consultation.clinical_notes);
-
-      if (consultation.diagnoses?.length) {
-        addTableSection(
-          "Diagnoses",
-          ["Code", "Description", "Primary"],
-          consultation.diagnoses.map((d) => [d.code, d.description, d.is_primary ? "Yes" : ""])
-        );
-      }
-
-      if (consultation.prescriptions?.length) {
-        addTableSection(
-          "Prescriptions",
-          ["Medicine", "Dosage", "Frequency", "Duration", "Qty", "Instructions", "Dispensed"],
-          consultation.prescriptions.map((rx) => [
-            rx.medicine_name,
-            rx.dosage,
-            rx.frequency || "—",
-            rx.duration || "—",
-            rx.quantity,
-            rx.instructions || "—",
-            rx.is_dispensed ? "Yes" : "No",
-          ])
-        );
-      }
-
-      if (consultation.procedures?.length) {
-        addTableSection(
-          "Procedures Performed",
-          ["Description", "Amount", "Performed By", "Time"],
-          consultation.procedures.map((p) => [
-            p.description,
-            `KES ${p.amount}`,
-            p.performed_by_name || "—",
-            p.performed_at ? formatDateTime(p.performed_at) : "—",
-          ])
-        );
-      }
-
-      if (consultation.lab_orders?.length) {
-        addTableSection(
-          "Lab Orders",
-          ["Test", "Status", "Paid"],
-          consultation.lab_orders.map((o) => [o.test_name, humanize(o.status), o.is_paid ? "Yes" : "No"])
-        );
-      }
-
-      if (consultation.radiology_orders?.length) {
-        addTableSection(
-          "Radiology Orders",
-          ["Test", "Status", "Paid"],
-          consultation.radiology_orders.map((o) => [o.test_name, humanize(o.status), o.is_paid ? "Yes" : "No"])
-        );
-      }
-
-      // ---- Billing for this visit ----
-      // Re-fetch so the PDF shows the latest charges; fall back to the loaded state.
+      // Re-fetch billing so the PDF shows the latest charges; fall back to the loaded state.
       let invoices = billing;
       try {
         if (patientId) {
@@ -973,212 +715,490 @@ export default function ConsultationDetail() {
       } catch (e) {
         console.warn("Could not refresh billing for PDF:", e);
       }
+
+      const nextOfKin = contactText(pt?.next_of_kin_name, pt?.next_of_kin_relationship, pt?.next_of_kin_phone);
+      const guardian = contactText(pt?.guardian_name, pt?.guardian_relationship, pt?.guardian_phone);
+
       const visitInvoices = invoices.filter((b) => String(b.visit) === String(consultation.visit));
       // Only medicines that no invoice covers yet (prevents counting a medicine twice)
       const unbilledRx = getUnbilledRx(consultation.prescriptions, invoices, consultation.visit);
 
-      if (visitInvoices.length || unbilledRx.length) {
-        const unbilledTotal = unbilledRx.reduce((s, rx) => s + Number(rx.total_amount || 0), 0);
-        const billedTotal = visitInvoices.reduce((s, b) => s + Number(b.amount || 0), 0);
-        const paidTotal = visitInvoices.reduce((s, b) => s + Number(b.amount_paid || 0), 0);
-        const grandTotal = billedTotal + unbilledTotal;
-        const outstanding = grandTotal - paidTotal;
+      const year = new Date().getFullYear();
 
-        const billingBody = [
-          ...visitInvoices.map((b) => [
-            b.invoice_number || "—",
-            b.source_type_display || humanize(b.source_type),
-            b.description || "—",
-            formatCurrency(b.amount),
-            formatCurrency(b.amount_paid || 0),
-            humanize(b.status),
-          ]),
-          ...unbilledRx.map((rx) => [
-            "—",
-            "Medicine",
-            `${rx.medicine_name} - ${rx.dosage} (Qty ${rx.quantity})`,
-            formatCurrency(rx.total_amount),
-            formatCurrency(0),
-            "Not yet billed",
-          ]),
+      // ---------- 2. Render function (pure drawing, sync) ----------
+      // s = 1 is the normal size. Smaller s = tighter spacing + smaller text.
+      const render = (s) => {
+        const f = s >= 1 ? 1 : 0.55 + 0.45 * s; // font scale (shrinks slower than spacing)
+        const hs = s >= 1 ? 1 : 0.6 + 0.4 * s; // header scale
+        const F = (n) => n * f; // font size
+        const G = (n) => n * s; // vertical gap
+        const pad = Math.max(0.7, 1.8 * s); // table cell padding
+
+        const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+        const pageWidth = doc.internal.pageSize.getWidth(); // 210
+        const pageHeight = doc.internal.pageSize.getHeight(); // 297
+        const M = s >= 1 ? 12 : 8 + 4 * s; // page margin shrinks a little too
+        const cw = pageWidth - M * 2; // content width
+        const footerLineY = pageHeight - 14;
+        const bottomLimit = pageHeight - 22; // content never runs into the footer
+        const contY = s >= 1 ? 18 : 12 + 6 * s; // y after a page break
+
+        let y = 0;
+        const ensureSpace = (needed) => {
+          if (y + needed > bottomLimit) {
+            doc.addPage();
+            y = contY;
+          }
+        };
+
+        // ---- Header: logo at the far LEFT, logo at the far RIGHT,
+        //      clinic details centred between them ----
+        const LOGO_TOP = 9 * hs;
+        const LOGO_MAX_H = 21 * hs;
+        const LOGO_MAX_W = 34 * hs;
+
+        const drawLogo = (logo, side) => {
+          if (!logo?.dataUrl) return;
+          let h = LOGO_MAX_H;
+          let w = h * logo.ratio;
+          if (w > LOGO_MAX_W) {
+            w = LOGO_MAX_W;
+            h = w / logo.ratio;
+          }
+          const x = side === "left" ? M : pageWidth - M - w;
+          const yPos = LOGO_TOP + (LOGO_MAX_H - h) / 2; // vertically centre each logo
+          doc.addImage(logo.dataUrl, "PNG", x, yPos, w, h);
+        };
+
+        drawLogo(logoLeft, "left");
+        drawLogo(logoRight, "right");
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(F(18));
+        doc.setTextColor(...PDF_NAVY);
+        doc.text(CLINIC.name, pageWidth / 2, 16 * hs, { align: "center" });
+
+        if (CLINIC.subtitle) {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(F(9.5));
+          doc.setTextColor(...PDF_NAVY);
+          doc.text(CLINIC.subtitle, pageWidth / 2, 21.5 * hs, { align: "center" });
+        }
+
+        // Address and contact on separate lines so they never run under the logos
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(F(8));
+        doc.setTextColor(...PDF_BLACK);
+        doc.text(CLINIC.addressLine1, pageWidth / 2, 26 * hs, { align: "center" });
+        doc.text(CLINIC.addressLine2, pageWidth / 2, 29.5 * hs, { align: "center" });
+
+        if (CLINIC.motto) {
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(F(7.5));
+          doc.setTextColor(110, 110, 110);
+          doc.text(CLINIC.motto, pageWidth / 2, 33 * hs, { align: "center" });
+        }
+
+        doc.setDrawColor(...PDF_NAVY);
+        doc.setLineWidth(0.6);
+        doc.line(M, 35.5 * hs, pageWidth - M, 35.5 * hs);
+
+        // ---- Title (generated date sits on the right of the title row) ----
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(F(10.5));
+        doc.setTextColor(...PDF_NAVY);
+        doc.text("CONSULTATION REPORT", pageWidth / 2, 42 * hs, { align: "center" });
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(F(7));
+        doc.setTextColor(110, 110, 110);
+        doc.text(
+          `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
+          pageWidth - M,
+          42 * hs,
+          { align: "right" }
+        );
+
+        // ---- Patient summary: bordered table with grey label cells ----
+        const summaryBody = [
+          ["Patient", consultation.patient_name || "—", "Hospital No.", pt?.hospital_number || "—"],
+          ["Age / Gender", ageGenderText(pt), "Phone", pt?.phone || "—"],
+          ["National ID", pt?.national_id || "—", "Address", pt?.address || "—"],
         ];
-
-        ensureSpace(30);
-        sectionHeading("Billing");
-        y += 4;
-        autoTable(doc, {
-          startY: y,
-          margin: { top: 14, left: M, right: M, bottom: 22 },
-          head: [["Invoice", "Type", "Description", "Amount", "Paid", "Status"]],
-          body: billingBody,
-          foot: [
-            [
-              { content: "Total", colSpan: 3, styles: { halign: "right" } },
-              formatCurrency(grandTotal),
-              formatCurrency(paidTotal),
-              "",
-            ],
-            [
-              { content: "Outstanding balance", colSpan: 3, styles: { halign: "right" } },
-              { content: formatCurrency(outstanding), colSpan: 3 },
-            ],
+        if (nextOfKin || guardian) {
+          summaryBody.push(["Next of Kin", nextOfKin || "—", "Guardian", guardian || "—"]);
+        }
+        summaryBody.push(
+          ["Attending Doctor", consultation.doctor_name || "—", "Status", humanize(consultation.status)],
+          [
+            "Visit Reference",
+            consultation.visit || "—",
+            "Started",
+            consultation.started_at ? formatDate(consultation.started_at) : "—",
           ],
-          showFoot: "lastPage",
+          [
+            "Allergies",
+            allergiesText(pt),
+            "Completed",
+            consultation.completed_at ? formatDate(consultation.completed_at) : "—",
+          ]
+        );
+
+        const labelW = 32;
+        const valW = (cw - labelW * 2) / 2;
+        autoTable(doc, {
+          startY: 46 * hs,
+          margin: { left: M, right: M },
+          theme: "grid",
+          body: summaryBody,
+          styles: {
+            font: "helvetica",
+            fontSize: F(8),
+            cellPadding: pad,
+            lineColor: PDF_BORDER,
+            lineWidth: 0.2,
+            textColor: PDF_BLACK,
+            overflow: "linebreak",
+          },
+          columnStyles: {
+            0: { fontStyle: "bold", cellWidth: labelW, fillColor: PDF_GREY },
+            1: { cellWidth: valW },
+            2: { fontStyle: "bold", cellWidth: labelW, fillColor: PDF_GREY },
+            3: { cellWidth: valW },
+          },
+        });
+        y = doc.lastAutoTable.finalY + G(8);
+
+        // ---- Section heading: bold navy title + thin rule ----
+        const sectionHeading = (title) => {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(F(9.5));
+          doc.setTextColor(...PDF_NAVY);
+          doc.text(title.toUpperCase(), M, y);
+          doc.setDrawColor(...PDF_BORDER);
+          doc.setLineWidth(0.2);
+          doc.line(M, y + G(1.8), pageWidth - M, y + G(1.8));
+        };
+
+        const addSection = (title, content) => {
+          ensureSpace(G(16));
+          sectionHeading(title);
+          y += G(6.5);
+
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(F(8.5));
+          doc.setTextColor(...PDF_BLACK);
+          const text = content && content.trim() ? content : "None recorded";
+          const lines = doc.splitTextToSize(text, cw);
+          const lineH = 4.2 * f;
+          // Write the lines one by one so long notes flow across pages cleanly
+          lines.forEach((line) => {
+            ensureSpace(lineH + 2);
+            doc.text(line, M, y);
+            y += lineH;
+          });
+          y += G(6);
+        };
+
+        const tableBase = {
           theme: "grid",
           styles: {
             font: "helvetica",
-            fontSize: 8,
-            cellPadding: 1.8,
+            fontSize: F(8),
+            cellPadding: pad,
             lineColor: [191, 191, 191],
             lineWidth: 0.2,
             textColor: PDF_BLACK,
             overflow: "linebreak",
           },
           headStyles: { fillColor: PDF_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: PDF_NAVY },
-          footStyles: { fillColor: PDF_GREY, textColor: PDF_BLACK, fontStyle: "bold", lineColor: PDF_BORDER },
-          alternateRowStyles: { fillColor: [250, 250, 250] },
-          columnStyles: {
-            3: { halign: "right" },
-            4: { halign: "right" },
-          },
-        });
-        y = doc.lastAutoTable.finalY + 4;
+        };
 
-        if (unbilledTotal > 0) {
-          doc.setFont("helvetica", "italic");
-          doc.setFontSize(7);
-          doc.setTextColor(110, 110, 110);
-          doc.text(
-            "Medicines marked 'Not yet billed' are estimates (unit price x quantity); pharmacy bills them when dispensed.",
-            M,
-            y
+        const addTableSection = (title, head, body) => {
+          ensureSpace(G(24));
+          sectionHeading(title);
+          y += G(4);
+          autoTable(doc, {
+            ...tableBase,
+            startY: y,
+            margin: { top: 14, left: M, right: M, bottom: 22 },
+            head: [head],
+            body,
+            alternateRowStyles: { fillColor: PDF_GREY },
+          });
+          y = doc.lastAutoTable.finalY + G(8);
+        };
+
+        addSection("Chief Complaint", consultation.chief_complaint);
+        addSection("History of Present Illness", consultation.history_of_present_illness);
+        addSection("Physical Examination", consultation.physical_examination);
+        addSection("Treatment Plan", consultation.treatment_plan);
+        addSection("Clinical Notes", consultation.clinical_notes);
+
+        if (consultation.diagnoses?.length) {
+          addTableSection(
+            "Diagnoses",
+            ["Code", "Description", "Primary"],
+            consultation.diagnoses.map((d) => [d.code, d.description, d.is_primary ? "Yes" : ""])
           );
-          y += 6;
         }
-        y += 4;
-      }
 
-      // ---- Doctor's signature, official stamp and date signed ----
-      ensureSpace(58);
-      y += 2;
-      sectionHeading("Doctor Signature & Authorization");
-      y += 8;
+        if (consultation.prescriptions?.length) {
+          addTableSection(
+            "Prescriptions",
+            ["Medicine", "Dosage", "Frequency", "Duration", "Qty", "Instructions", "Dispensed"],
+            consultation.prescriptions.map((rx) => [
+              rx.medicine_name,
+              rx.dosage,
+              rx.frequency || "—",
+              rx.duration || "—",
+              rx.quantity,
+              rx.instructions || "—",
+              rx.is_dispensed ? "Yes" : "No",
+            ])
+          );
+        }
 
-      const gap = 6;
-      const colW = (cw - gap * 2) / 3;
-      const col2X = M + colW + gap;
-      const col3X = col2X + colW + gap;
+        if (consultation.procedures?.length) {
+          addTableSection(
+            "Procedures Performed",
+            ["Description", "Amount", "Performed By", "Time"],
+            consultation.procedures.map((p) => [
+              p.description,
+              `KES ${p.amount}`,
+              p.performed_by_name || "—",
+              p.performed_at ? formatDateTime(p.performed_at) : "—",
+            ])
+          );
+        }
 
-      // Column 1: attending doctor + signature line
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
-      doc.setTextColor(100, 100, 100);
-      doc.text("ATTENDING DOCTOR", M, y);
+        if (consultation.lab_orders?.length) {
+          addTableSection(
+            "Lab Orders",
+            ["Test", "Status", "Paid"],
+            consultation.lab_orders.map((o) => [o.test_name, humanize(o.status), o.is_paid ? "Yes" : "No"])
+          );
+        }
 
-      doc.setFontSize(9);
-      doc.setTextColor(...PDF_BLACK);
-      doc.text(consultation.doctor_name || "Dr. —", M, y + 6);
+        if (consultation.radiology_orders?.length) {
+          addTableSection(
+            "Radiology Orders",
+            ["Test", "Status", "Paid"],
+            consultation.radiology_orders.map((o) => [o.test_name, humanize(o.status), o.is_paid ? "Yes" : "No"])
+          );
+        }
 
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.5);
-      doc.setTextColor(100, 100, 100);
-      doc.text("Medical Practitioner", M, y + 10.5);
+        // ---- Billing for this visit ----
+        if (visitInvoices.length || unbilledRx.length) {
+          const unbilledTotal = unbilledRx.reduce((sum, rx) => sum + Number(rx.total_amount || 0), 0);
+          const billedTotal = visitInvoices.reduce((sum, b) => sum + Number(b.amount || 0), 0);
+          const paidTotal = visitInvoices.reduce((sum, b) => sum + Number(b.amount_paid || 0), 0);
+          const grandTotal = billedTotal + unbilledTotal;
+          const outstanding = grandTotal - paidTotal;
 
-      doc.setDrawColor(...PDF_BLACK);
-      doc.setLineWidth(0.25);
-      doc.line(M, y + 24, M + colW, y + 24);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
-      doc.setTextColor(...PDF_BLACK);
-      doc.text("Doctor's Signature", M, y + 28);
+          const billingBody = [
+            ...visitInvoices.map((b) => [
+              b.invoice_number || "—",
+              b.source_type_display || humanize(b.source_type),
+              b.description || "—",
+              formatCurrency(b.amount),
+              formatCurrency(b.amount_paid || 0),
+              humanize(b.status),
+            ]),
+            ...unbilledRx.map((rx) => [
+              "—",
+              "Medicine",
+              `${rx.medicine_name} - ${rx.dosage} (Qty ${rx.quantity})`,
+              formatCurrency(rx.total_amount),
+              formatCurrency(0),
+              "Not yet billed",
+            ]),
+          ];
 
-      // Column 2: official stamp box
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
-      doc.setTextColor(100, 100, 100);
-      doc.text("OFFICIAL CLINIC STAMP", col2X, y);
-      doc.setDrawColor(...PDF_BLACK);
-      doc.setLineWidth(0.25);
-      doc.rect(col2X, y + 3, colW, 24);
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(6.5);
-      doc.setTextColor(120, 120, 120);
-      doc.text("(Stamp here)", col2X + colW / 2, y + 16, { align: "center" });
+          ensureSpace(G(30));
+          sectionHeading("Billing");
+          y += G(4);
+          autoTable(doc, {
+            ...tableBase,
+            startY: y,
+            margin: { top: 14, left: M, right: M, bottom: 22 },
+            head: [["Invoice", "Type", "Description", "Amount", "Paid", "Status"]],
+            body: billingBody,
+            foot: [
+              [
+                { content: "Total", colSpan: 3, styles: { halign: "right" } },
+                formatCurrency(grandTotal),
+                formatCurrency(paidTotal),
+                "",
+              ],
+              [
+                { content: "Outstanding balance", colSpan: 3, styles: { halign: "right" } },
+                { content: formatCurrency(outstanding), colSpan: 3 },
+              ],
+            ],
+            showFoot: "lastPage",
+            footStyles: { fillColor: PDF_GREY, textColor: PDF_BLACK, fontStyle: "bold", lineColor: PDF_BORDER },
+            alternateRowStyles: { fillColor: [250, 250, 250] },
+            columnStyles: { 3: { halign: "right" }, 4: { halign: "right" } },
+          });
+          y = doc.lastAutoTable.finalY + G(4);
 
-      // Column 3: date & time signed
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
-      doc.setTextColor(100, 100, 100);
-      doc.text("DATE & TIME SIGNED", col3X, y);
+          if (unbilledTotal > 0) {
+            doc.setFont("helvetica", "italic");
+            doc.setFontSize(F(7));
+            doc.setTextColor(110, 110, 110);
+            doc.text(
+              "Medicines marked 'Not yet billed' are estimates (unit price x quantity); pharmacy bills them when dispensed.",
+              M,
+              y
+            );
+            y += G(6);
+          }
+          y += G(4);
+        }
 
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(9);
-      doc.setTextColor(...PDF_BLACK);
-      doc.text(formatDate(signedAt), col3X, y + 6);
+        // ---- Doctor's signature, official stamp and date signed (offsets scale with s) ----
+        ensureSpace(G(52) + 6);
+        y += G(2);
+        sectionHeading("Doctor Signature & Authorization");
+        y += G(8);
 
-      if (qrDataUrl) {
-        // Verification QR code
-        const qrSize = 24;
-        doc.addImage(qrDataUrl, "PNG", col3X, y + 9, qrSize, qrSize);
+        const gap = 6;
+        const colW = (cw - gap * 2) / 3;
+        const col2X = M + colW + gap;
+        const col3X = col2X + colW + gap;
+        const boxH = G(24);
+
+        // Column 1: attending doctor + signature line
         doc.setFont("helvetica", "bold");
-        doc.setFontSize(6.5);
-        doc.setTextColor(...PDF_BLACK);
-        doc.text("SCAN TO VERIFY", col3X + qrSize + 3, y + 18);
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(6.5);
+        doc.setFontSize(F(7.5));
         doc.setTextColor(100, 100, 100);
-        doc.text(`Ref: ${refCode}`, col3X + qrSize + 3, y + 22);
-      } else {
-        // QR generation failed: fall back to a plain date line
+        doc.text("ATTENDING DOCTOR", M, y);
+
+        doc.setFontSize(F(9));
+        doc.setTextColor(...PDF_BLACK);
+        doc.text(consultation.doctor_name || "Dr. —", M, y + G(6));
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(F(7.5));
+        doc.setTextColor(100, 100, 100);
+        doc.text("Medical Practitioner", M, y + G(10.5));
+
         doc.setDrawColor(...PDF_BLACK);
         doc.setLineWidth(0.25);
-        doc.line(col3X, y + 24, col3X + colW, y + 24);
+        doc.line(M, y + G(24), M + colW, y + G(24));
         doc.setFont("helvetica", "bold");
-        doc.setFontSize(7.5);
+        doc.setFontSize(F(7.5));
         doc.setTextColor(...PDF_BLACK);
-        doc.text("Date", col3X, y + 28);
-      }
+        doc.text("Doctor's Signature", M, y + G(28));
 
-      y += 38;
-
-      // ---- FOOTER on every page ----
-      const totalPdfPages = doc.internal.getNumberOfPages();
-      for (let p = 1; p <= totalPdfPages; p++) {
-        doc.setPage(p);
-
+        // Column 2: official stamp box
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(F(7.5));
+        doc.setTextColor(100, 100, 100);
+        doc.text("OFFICIAL CLINIC STAMP", col2X, y);
         doc.setDrawColor(...PDF_BLACK);
-        doc.setLineWidth(0.15);
-        doc.line(M, footerLineY, pageWidth - M, footerLineY);
+        doc.setLineWidth(0.25);
+        doc.rect(col2X, y + 3, colW, boxH);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(F(6.5));
+        doc.setTextColor(120, 120, 120);
+        doc.text("(Stamp here)", col2X + colW / 2, y + 3 + boxH / 2, { align: "center" });
 
+        // Column 3: date & time signed
         doc.setFont("helvetica", "bold");
-        doc.setFontSize(6);
-        doc.setTextColor(...PDF_BLACK);
-        doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, M, footerLineY + 4);
+        doc.setFontSize(F(7.5));
+        doc.setTextColor(100, 100, 100);
+        doc.text("DATE & TIME SIGNED", col3X, y);
 
         doc.setFont("helvetica", "normal");
-        doc.setFontSize(6);
-        doc.text(`Page ${p} of ${totalPdfPages}`, pageWidth / 2, footerLineY + 4, { align: "center" });
+        doc.setFontSize(F(9));
+        doc.setTextColor(...PDF_BLACK);
+        doc.text(formatDate(signedAt), col3X, y + G(6));
 
-        if (CLINIC.poweredBy) {
-          doc.setFont("helvetica", "italic");
-          doc.setFontSize(5.5);
-          doc.setTextColor(90, 90, 90);
-          doc.text(CLINIC.poweredBy, pageWidth - M, footerLineY + 4, { align: "right" });
+        if (qrDataUrl) {
+          // Verification QR code
+          const qrSize = Math.max(16, G(24));
+          doc.addImage(qrDataUrl, "PNG", col3X, y + G(9), qrSize, qrSize);
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(F(6.5));
+          doc.setTextColor(...PDF_BLACK);
+          doc.text("SCAN TO VERIFY", col3X + qrSize + 3, y + G(9) + qrSize / 2 - 1);
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(F(6.5));
+          doc.setTextColor(100, 100, 100);
+          doc.text(`Ref: ${refCode}`, col3X + qrSize + 3, y + G(9) + qrSize / 2 + 3);
+        } else {
+          // QR generation failed: fall back to a plain date line
+          doc.setDrawColor(...PDF_BLACK);
+          doc.setLineWidth(0.25);
+          doc.line(col3X, y + G(24), col3X + colW, y + G(24));
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(F(7.5));
+          doc.setTextColor(...PDF_BLACK);
+          doc.text("Date", col3X, y + G(28));
         }
 
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(5.2);
-        doc.setTextColor(90, 90, 90);
-        doc.text(
-          `This document is the property of ${CLINIC.footerName}. It contains confidential medical information. Duplication or unauthorized printing is prohibited.`,
-          M,
-          footerLineY + 7.5
-        );
+        // ---- FOOTER on every page (fixed size) ----
+        const totalPdfPages = doc.internal.getNumberOfPages();
+        for (let p = 1; p <= totalPdfPages; p++) {
+          doc.setPage(p);
+
+          doc.setDrawColor(...PDF_BLACK);
+          doc.setLineWidth(0.15);
+          doc.line(M, footerLineY, pageWidth - M, footerLineY);
+
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(6);
+          doc.setTextColor(...PDF_BLACK);
+          doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, M, footerLineY + 4);
+
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(6);
+          doc.text(`Page ${p} of ${totalPdfPages}`, pageWidth / 2, footerLineY + 4, { align: "center" });
+
+          if (CLINIC.poweredBy) {
+            doc.setFont("helvetica", "italic");
+            doc.setFontSize(5.5);
+            doc.setTextColor(90, 90, 90);
+            doc.text(CLINIC.poweredBy, pageWidth - M, footerLineY + 4, { align: "right" });
+          }
+
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(5.2);
+          doc.setTextColor(90, 90, 90);
+          doc.text(
+            `This document is the property of ${CLINIC.footerName}. It contains confidential medical information. Duplication or unauthorized printing is prohibited.`,
+            M,
+            footerLineY + 7.5
+          );
+        }
+
+        return doc;
+      };
+
+      // ---------- 3. Auto-fit: N pages -> N-1 pages (minimum 1) ----------
+      let best = render(1);
+      const naturalPages = best.internal.getNumberOfPages();
+      const targetPages = naturalPages >= 2 ? naturalPages - 1 : 1;
+
+      if (naturalPages > targetPages) {
+        let bestPages = naturalPages;
+        // Try progressively tighter scales; stop at the first that hits the target
+        for (let s = 0.95; s >= 0.4; s -= 0.05) {
+          const candidate = render(s);
+          const pages = candidate.internal.getNumberOfPages();
+          if (pages < bestPages) {
+            best = candidate;
+            bestPages = pages;
+          }
+          if (pages <= targetPages) break;
+        }
       }
 
       const safeName = (consultation.patient_name || "patient").replace(/[^a-z0-9]+/gi, "_");
       const dateStr = new Date().toISOString().slice(0, 10);
-      doc.save(`consultation_${safeName}_${dateStr}.pdf`);
+      best.save(`consultation_${safeName}_${dateStr}.pdf`);
     } catch (err) {
       console.error("PDF generation failed:", err);
       toast.error("Failed to generate PDF");

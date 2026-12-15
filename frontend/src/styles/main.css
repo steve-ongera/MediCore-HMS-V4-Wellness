@@ -215,6 +215,13 @@ body {
   min-height: 100dvh;
 }
 
+/* The React mount point always fills the screen, so full-page layouts
+   (login, app shell) can never end up shorter than the viewport. */
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 ul[class], ol[class] {
   list-style: none;
   margin: 0;
@@ -479,18 +486,27 @@ table {
   margin-bottom: var(--space-4);
 }
 
-/* ---- Auth layout ---- */
+/* ---- Auth layout ----
+   Phones / tablets: a single full-height column. The panel fills the whole
+   screen and centres the card vertically, and the page background is the
+   same light surface, so no dark band can ever show above or below it.
+   Desktop (960px+): two columns, brand panel on the left. */
 
 .auth-layout {
+  width: 100%;
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   grid-template-columns: 1fr;
-  background: var(--gray-950);
+  grid-template-rows: minmax(100vh, auto);
+  grid-template-rows: minmax(100dvh, auto);
+  background: var(--surface);
 }
 
 @media (min-width: 960px) {
   .auth-layout {
     grid-template-columns: 1fr 1fr;
+    background: var(--gray-950);
   }
 }
 
@@ -553,15 +569,40 @@ table {
 
 .auth-layout__panel {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: var(--space-6);
+  width: 100%;
+  min-width: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: var(--space-6) var(--space-4);
+  padding-top: calc(var(--space-6) + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
   background: var(--surface);
 }
 
+@media (min-width: 640px) {
+  .auth-layout__panel {
+    padding-left: var(--space-6);
+    padding-right: var(--space-6);
+  }
+}
+
+/* margin:auto centres the card vertically AND keeps it fully scrollable
+   when it is taller than the screen (small phones, keyboard open). */
 .auth-card {
   width: 100%;
   max-width: 25rem;
+  margin: auto;
+}
+
+/* If the login page is rendered straight inside .auth-layout (no panel
+   wrapper), centre it the same way. */
+.auth-layout > .auth-card {
+  align-self: center;
+  justify-self: center;
+  padding: var(--space-6) var(--space-4);
 }
 
 .auth-card__header {
@@ -589,6 +630,7 @@ table {
 
 .auth-layout-simple {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -606,6 +648,7 @@ table {
 }
 
 @media (max-width: 640px) {
+
   .auth-layout-simple {
     padding: var(--space-4);
   }
@@ -614,6 +657,156 @@ table {
     padding: var(--space-6);
   }
 }
+
+/* ---- Login page ---- */
+
+.login-card {
+  max-width: 27rem;
+}
+
+/* Full-screen centring wrapper. Independent of whichever layout component
+   renders the login page, so the card is always centred on any screen. */
+.login-page {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+  padding-top: calc(var(--space-4) + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+}
+
+/* margin:auto centres vertically and horizontally, and still lets the card
+   scroll from its top edge when it is taller than the screen. */
+.login-page > .login-card {
+  margin: auto;
+  width: 100%;
+  max-width: 27rem;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: var(--space-6);
+}
+
+@media (min-width: 640px) {
+  .login-page {
+    padding: var(--space-6);
+  }
+}
+
+.login-brand {
+  text-align: center;
+  margin-bottom: var(--space-6);
+}
+
+.login-brand__logo-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.login-brand__logo {
+  height: clamp(5rem, 24vw, 7.5rem);
+  width: auto;
+  max-width: 100%;
+  display: block;
+}
+
+.login-brand__name {
+  margin-top: var(--space-2);
+  font-size: 0.8rem;
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.login-brand .auth-card__title {
+  font-size: var(--fs-xl);
+}
+
+.login-password {
+  position: relative;
+}
+
+.login-password .input {
+  padding-right: 2.75rem;
+}
+
+.login-password__toggle {
+  position: absolute;
+  right: 0.25rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  font-size: 1.2rem;
+  z-index: 2;
+}
+
+.login-password__toggle:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.login-submit-spinner {
+  margin-right: var(--space-2);
+}
+
+.login-footer {
+  margin-top: var(--space-6);
+  text-align: center;
+  font-size: 0.7rem;
+  line-height: var(--lh-normal);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.login-footer a {
+  color: inherit;
+  font-weight: var(--fw-semibold);
+  text-decoration: underline;
+}
+
+/* Short screens (phones in landscape): tighten everything so the card fits */
+@media (max-height: 560px) {
+  .auth-layout__panel {
+    padding-top: var(--space-3);
+    padding-bottom: var(--space-3);
+  }
+
+  .login-brand {
+    margin-bottom: var(--space-4);
+  }
+
+  .login-brand__logo {
+    height: 3.5rem;
+  }
+
+  .login-brand__logo-wrap {
+    margin-bottom: var(--space-2);
+  }
+
+  .login-brand .auth-card__subtitle {
+    display: none;
+  }
+
+  .login-footer {
+    margin-top: var(--space-3);
+  }
+}
+
 
 /* ==========================================================================
    5. NAVBAR
@@ -2210,6 +2403,11 @@ fieldset legend {
   animation: spin 0.7s linear infinite;
 }
 
+.spinner-sm {
+  width: 1rem;
+  height: 1rem;
+}
+
 .spinner-lg {
   width: 2rem;
   height: 2rem;
@@ -2218,6 +2416,14 @@ fieldset legend {
 
 .spinner-inverse {
   border-color: rgba(255, 255, 255, 0.3);
+  border-top-color: var(--gray-0);
+}
+
+/* A spinner placed on a coloured button (e.g. "Signing in...") */
+.btn-primary .spinner,
+.btn-danger .spinner,
+.btn-success .spinner {
+  border-color: rgba(255, 255, 255, 0.35);
   border-top-color: var(--gray-0);
 }
 
