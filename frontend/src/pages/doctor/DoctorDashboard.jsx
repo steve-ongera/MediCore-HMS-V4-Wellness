@@ -4,9 +4,42 @@ import { toast } from "../../context/ToastContext";
 import { getMyQueue, callNextInQueue } from "../../services/api";
 import StatusBadge from "../../components/StatusBadge";
 import LoadingSpinner from "../../components/LoadingSpinner";
-import StatCard from "../../components/StatCard";
 import PatientSearch from "../../components/PatientSearch";
 import { formatTimeAgo, initials } from "../../utils/formatters";
+
+// ---------------------------------------------------------------------------
+// Stat cards — identical styling to the summary cards on the Payments page
+// (compact dm-card look), so every role dashboard looks the same.
+// ---------------------------------------------------------------------------
+const CARD_CSS = `
+  .pf-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+  .dm-card{background:var(--bg-card,#fff);border:1px solid #e6ebf1;border-radius:10px;padding:12px 14px;box-shadow:0 1px 2px rgba(15,23,42,.04);display:flex;flex-direction:column;gap:8px;transition:border-color .15s,box-shadow .15s}
+  .dm-card:hover{border-color:#d3dbe5;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+  .dm-card__top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .dm-card__label{font-size:.75rem;font-weight:500;color:#64748b;line-height:1.3}
+  .dm-card__icon{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:.9rem;flex:none}
+  .dm-card__num{font-size:1.15rem;font-weight:700;line-height:1;letter-spacing:-.02em;color:#0f172a;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .dm-card__sub{font-size:.7rem;color:#64748b;line-height:1.3;padding-top:8px;border-top:1px solid #eef2f6}
+  .dm-card--primary .dm-card__icon{background:#eaf1ff;color:#2f5fd0}
+  .dm-card--success .dm-card__icon{background:#e7f6ee;color:#157a4b}
+  .dm-card--warning .dm-card__icon{background:#fdf1dd;color:#b26a00}
+  .dm-card--danger .dm-card__icon{background:#fdecec;color:#b42318}
+  .dm-card--info .dm-card__icon{background:#e6f5f8;color:#0e7490}
+  .dm-card--secondary .dm-card__icon{background:#eef1f5;color:#52607a}
+`;
+
+function DashCard({ icon, variant = "primary", label, value, sub }) {
+  return (
+    <div className={`dm-card dm-card--${variant}`}>
+      <div className="dm-card__top">
+        <span className="dm-card__label">{label}</span>
+        <span className="dm-card__icon"><i className={`bi ${icon}`} /></span>
+      </div>
+      <div className="dm-card__num">{value}</div>
+      {sub && <div className="dm-card__sub">{sub}</div>}
+    </div>
+  );
+}
 
 export default function DoctorDashboard() {
   const [queue, setQueue] = useState([]);
@@ -72,9 +105,14 @@ export default function DoctorDashboard() {
   if (loading) return <LoadingSpinner />;
 
   const waitingCount = queue.filter((e) => e.status === "WAITING_DOCTOR" || e.status === "WAITING").length;
+  const consultingCount = queue.filter((e) => e.status === "CONSULTING").length;
+  const pausedCount = queue.filter((e) => e.status === "PAUSED").length;
+  const completedCount = queue.filter((e) => e.status === "COMPLETED").length;
 
   return (
     <>
+      <style>{CARD_CSS}</style>
+
       <div className="page-header">
         <div>
           <div className="page-eyebrow">Doctor Dashboard</div>
@@ -90,30 +128,34 @@ export default function DoctorDashboard() {
       </div>
 
       {/* Stats */}
-      <div className="stat-grid mb-6">
-        <StatCard
+      <div className="pf-summary">
+        <DashCard
           label="Waiting Patients"
           value={waitingCount}
           icon="bi-hourglass-split"
           variant="warning"
+          sub="Ready to be seen"
         />
-        <StatCard
+        <DashCard
           label="In Consultation"
-          value={queue.filter((e) => e.status === "CONSULTING").length}
+          value={consultingCount}
           icon="bi-clipboard2-pulse"
           variant="primary"
+          sub="Currently with you"
         />
-        <StatCard
+        <DashCard
           label="Paused"
-          value={queue.filter((e) => e.status === "PAUSED").length}
+          value={pausedCount}
           icon="bi-pause-circle"
           variant="warning"
+          sub="Consultations on hold"
         />
-        <StatCard
+        <DashCard
           label="Completed Today"
-          value={queue.filter((e) => e.status === "COMPLETED").length}
+          value={completedCount}
           icon="bi-check-circle"
           variant="success"
+          sub="Finished consultations"
         />
       </div>
 

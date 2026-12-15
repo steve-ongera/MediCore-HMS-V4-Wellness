@@ -292,15 +292,15 @@ const PAGE_CSS = `
   .tg-actions .tg-primary{flex:1.6}
   @media (max-width:480px){.tg-panel{padding:20px}.tg-actions{flex-direction:column}}
 
-  /* ---- Summary cards (same styling as the Dashboard KPI cards) ---- */
-  .pf-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-bottom:20px}
-  .dm-card{background:var(--bg-card,#fff);border:1px solid #e6ebf1;border-radius:12px;padding:20px;box-shadow:0 1px 2px rgba(15,23,42,.04);display:flex;flex-direction:column;gap:14px;transition:border-color .15s,box-shadow .15s}
+  /* ---- Summary cards (compact version of the Dashboard KPI cards) ---- */
+  .pf-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+  .dm-card{background:var(--bg-card,#fff);border:1px solid #e6ebf1;border-radius:10px;padding:12px 14px;box-shadow:0 1px 2px rgba(15,23,42,.04);display:flex;flex-direction:column;gap:8px;transition:border-color .15s,box-shadow .15s}
   .dm-card:hover{border-color:#d3dbe5;box-shadow:0 4px 14px rgba(15,23,42,.06)}
-  .dm-card__top{display:flex;align-items:center;justify-content:space-between;gap:12px}
-  .dm-card__label{font-size:.82rem;font-weight:500;color:#64748b;line-height:1.3}
-  .dm-card__icon{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-size:1.05rem;flex:none}
-  .dm-card__num{font-size:1.5rem;font-weight:700;line-height:1;letter-spacing:-.02em;color:#0f172a;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-  .dm-card__sub{font-size:.78rem;color:#64748b;line-height:1.4;padding-top:12px;border-top:1px solid #eef2f6}
+  .dm-card__top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .dm-card__label{font-size:.75rem;font-weight:500;color:#64748b;line-height:1.3}
+  .dm-card__icon{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:.9rem;flex:none}
+  .dm-card__num{font-size:1.15rem;font-weight:700;line-height:1;letter-spacing:-.02em;color:#0f172a;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .dm-card__sub{font-size:.7rem;color:#64748b;line-height:1.3;padding-top:8px;border-top:1px solid #eef2f6}
   .dm-card--primary .dm-card__icon{background:#eaf1ff;color:#2f5fd0}
   .dm-card--success .dm-card__icon{background:#e7f6ee;color:#157a4b}
   .dm-card--warning .dm-card__icon{background:#fdf1dd;color:#b26a00}
@@ -730,7 +730,7 @@ export default function Payments() {
             value={formatCurrency(bySource.OTC?.amount || 0)}
             sub={`${bySource.OTC?.count || 0} sales`}
           />
-          {METHODS.map((m) => (
+          {METHODS.filter((m) => m.value === "CASH" || m.value === "MPESA").map((m) => (
             <PaymentCard
               key={m.value}
               icon={METHOD_CARD[m.value]?.icon || "bi-credit-card"}

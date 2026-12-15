@@ -6,6 +6,8 @@ import {
 } from "../../services/api";
 import LoadingSpinner from "../../components/LoadingSpinner";
 import Modal from "../../components/Modal";
+import SearchBar from "../../components/SearchBar";
+import Pagination from "../../components/Pagination";
 import PrescriptionModal from "../../components/PrescriptionModal";
 import PatientConsultationHistory, { PatientHistoryButton } from "../../components/PatientConsultationHistory";
 import { formatCurrency, formatDateTime } from "../../utils/formatters";
@@ -17,11 +19,12 @@ const TABS = [
   { key: "history", label: "Dispense History", icon: "bi-clock-history" },
 ];
 
+// Summary cards (same look as the Payments page cards). Clicking one opens that tab.
 const CARDS = [
-  { key: "pending", title: "Pending Prescriptions", sub: "Awaiting preparation", icon: "bi-clipboard2-pulse", tone: "blue" },
-  { key: "awaiting", title: "Awaiting Payment", sub: "Requires payment", icon: "bi-credit-card-2-front", tone: "orange" },
-  { key: "ready", title: "Ready to Complete", sub: "Prepared, awaiting dispensation", icon: "bi-check-circle", tone: "green" },
-  { key: "history", title: "Dispense History", sub: "Last 7 days", icon: "bi-clock-history", tone: "purple" },
+  { key: "pending", title: "Pending Prescriptions", sub: "Awaiting preparation", icon: "bi-clipboard2-pulse", variant: "primary" },
+  { key: "awaiting", title: "Awaiting Payment", sub: "Requires payment", icon: "bi-credit-card-2-front", variant: "warning" },
+  { key: "ready", title: "Ready to Complete", sub: "Prepared, awaiting dispensation", icon: "bi-check-circle", variant: "success" },
+  { key: "history", title: "Dispense History", sub: "Last 7 days", icon: "bi-clock-history", variant: "info" },
 ];
 
 const GROUP_TONE = { Pending: "amber", "Not in stock": "red", Unpaid: "amber", "Partially paid": "blue", Paid: "green" };
@@ -29,6 +32,7 @@ const DISPENSE_LABEL = { PENDING_PAYMENT: "Prepared", COMPLETED: "Completed", CA
 const DISPENSE_TONE = { PENDING_PAYMENT: "blue", COMPLETED: "green", CANCELLED: "red", PENDING: "amber", READY: "blue" };
 const AVATAR_TONES = ["blue", "green", "purple", "orange", "pink"];
 const WEEK_MS = 7 * 24 * 3600 * 1000;
+const PAGE_SIZE = 10;
 
 const asList = (r) => r?.results ?? r ?? [];
 const initials = (n = "") => n.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "?";
@@ -64,6 +68,24 @@ function StockBadge({ stock, qty }) {
   if (stock <= 0) return <span className="ph-stock ph-stock--out">Out of stock</span>;
   if (qty > stock) return <span className="ph-stock ph-stock--low">Only {stock} in stock</span>;
   return <span className="ph-stock ph-stock--ok">{stock} in stock</span>;
+}
+
+// Summary card — same markup/styling as the Payments page cards, but clickable.
+function SummaryCard({ icon, variant = "primary", label, value, sub, active, onClick }) {
+  return (
+    <button
+      type="button"
+      className={`dm-card dm-card--${variant} dm-card--click${active ? " is-active" : ""}`}
+      onClick={onClick}
+    >
+      <div className="dm-card__top">
+        <span className="dm-card__label">{label}</span>
+        <span className="dm-card__icon"><i className={`bi ${icon}`} /></span>
+      </div>
+      <div className="dm-card__num">{value}</div>
+      {sub && <div className="dm-card__sub">{sub}</div>}
+    </button>
+  );
 }
 
 // One row per patient (per branch) — all their medicines live inside.
@@ -107,11 +129,11 @@ export default function Pharmacy() {
 
   // list controls
   const [q, setQ] = useState("");
+  const [searchKey, setSearchKey] = useState(0); // remounts SearchBar so "Clear filters" empties its text
   const [branchF, setBranchF] = useState("");
   const [medF, setMedF] = useState("");
   const [statusF, setStatusF] = useState("");
   const [page, setPage] = useState(1);
-  const [perPage, setPerPage] = useState(10);
   const [menuKey, setMenuKey] = useState(null);
 
   // patient modal
@@ -127,7 +149,7 @@ export default function Pharmacy() {
   const [editing, setEditing] = useState(null);
 
   useEffect(() => { loadAll(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setPage(1); }, [tab, q, branchF, medF, statusF, perPage]);
+  useEffect(() => { setPage(1); }, [tab, q, branchF, medF, statusF]);
   useEffect(() => {
     if (!menuKey) return;
     const close = () => setMenuKey(null);
@@ -205,12 +227,15 @@ export default function Pharmacy() {
   const statusOptions = [...new Set(optionSource.map((g) => g.status))];
 
   const total = rows.length;
-  const pages = Math.max(1, Math.ceil(total / perPage));
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const cur = Math.min(page, pages);
-  const start = (cur - 1) * perPage;
-  const pageRows = rows.slice(start, start + perPage);
-  const hasFilters = q || branchF || medF || statusF;
-  const clearFilters = () => { setQ(""); setBranchF(""); setMedF(""); setStatusF(""); };
+  const start = (cur - 1) * PAGE_SIZE;
+  const pageRows = rows.slice(start, start + PAGE_SIZE);
+  const hasFilters = !!(q || branchF || medF || statusF);
+  const clearFilters = () => {
+    setQ(""); setBranchF(""); setMedF(""); setStatusF("");
+    setSearchKey((k) => k + 1);
+  };
   const switchTab = (key) => { setTab(key); clearFilters(); };
 
   // ---- modal helpers ----
@@ -310,12 +335,12 @@ export default function Pharmacy() {
 
   const cta = tab === "pending" ? "Prepare" : tab === "ready" ? "Complete" : "View";
   const colSpan = isHistory ? 10 : tab === "pending" ? 7 : 8;
+  const unitLabel = isHistory ? "dispense" : "patient";
 
   return (
     <div className="ph-page">
       <style>{`
         .ph-page{--ph-accent:var(--primary,#0e7c86);--ph-ink:#0f2a3d;--ph-muted:#64748b;--ph-line:#e5eaf0;color:var(--ph-ink)}
-        .ph-shell{background:#fff;border:1px solid var(--ph-line);border-radius:20px;padding:22px;box-shadow:0 6px 24px rgba(15,42,61,.06)}
         .ph-btn{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 16px;border-radius:10px;border:1px solid #cfd8e1;background:#fff;color:var(--ph-ink);font-weight:600;font-size:.88rem;cursor:pointer;white-space:nowrap}
         .ph-btn:hover:not(:disabled){background:#f4f8fa}
         .ph-btn:disabled{opacity:.55;cursor:not-allowed}
@@ -329,46 +354,34 @@ export default function Pharmacy() {
         .ph-spin{animation:ph-spin 1s linear infinite;display:inline-block}
         @keyframes ph-spin{to{transform:rotate(360deg)}}
         .ph-alert{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:10px 14px;border-radius:12px;margin-bottom:16px;font-size:.88rem}
-        .ph-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:22px}
-        .ph-card{display:flex;align-items:center;gap:14px;padding:18px;border-radius:16px;border:1px solid;cursor:pointer;text-align:left;background:none;transition:transform .12s, box-shadow .12s}
-        .ph-card:hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(15,42,61,.08)}
-        .ph-card.is-active{box-shadow:0 0 0 2px var(--ph-accent)}
-        .ph-card__icon{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;font-size:1.4rem;flex:none}
-        .ph-card__title{font-size:.88rem;font-weight:600}
-        .ph-card__num{font-size:2rem;font-weight:700;line-height:1.15}
-        .ph-card__sub{font-size:.78rem;color:var(--ph-muted);display:flex;align-items:center;gap:6px}
-        .ph-card__dot{width:8px;height:8px;border-radius:50%}
-        .ph-card__chev{margin-left:auto;color:#94a3b8}
-        .ph-card--blue{background:#f1f7fd;border-color:#dbe8f5}.ph-card--blue .ph-card__icon{background:#dbeafe;color:#1d4ed8}.ph-card--blue .ph-card__num{color:#0f3d75}.ph-card--blue .ph-card__dot{background:#2563eb}
-        .ph-card--orange{background:#fff8f1;border-color:#fde4cf}.ph-card--orange .ph-card__icon{background:#ffedd5;color:#c2410c}.ph-card--orange .ph-card__num{color:#b45309}.ph-card--orange .ph-card__dot{background:#f97316}
-        .ph-card--green{background:#f1faf6;border-color:#cfeedd}.ph-card--green .ph-card__icon{background:#d1fae5;color:#047857}.ph-card--green .ph-card__num{color:#065f46}.ph-card--green .ph-card__dot{background:#10b981}
-        .ph-card--purple{background:#f7f5fd;border-color:#e4defa}.ph-card--purple .ph-card__icon{background:#ede9fe;color:#5b21b6}.ph-card--purple .ph-card__num{color:#3b2a8a}.ph-card--purple .ph-card__dot{background:#7c3aed}
-        .ph-panel{border:1px solid var(--ph-line);border-radius:16px}
-        .ph-tabs{display:flex;gap:6px;overflow-x:auto;border-bottom:1px solid var(--ph-line);padding:0 14px}
-        .ph-tab{display:inline-flex;align-items:center;gap:8px;padding:16px 18px;background:none;border:none;border-bottom:3px solid transparent;margin-bottom:-1px;color:var(--ph-muted);font-size:.92rem;font-weight:500;white-space:nowrap;cursor:pointer}
-        .ph-tab:hover{color:var(--ph-ink)}
-        .ph-tab.is-active{color:var(--ph-accent);border-bottom-color:var(--ph-accent);font-weight:700}
-        .ph-tab__count{min-width:24px;padding:1px 8px;border-radius:999px;background:#eef2f6;color:#334155;font-size:.74rem;font-weight:600;text-align:center}
-        .ph-tab.is-active .ph-tab__count{background:#d9eef0;color:var(--ph-accent)}
-        .ph-body{padding:18px}
-        .ph-toolbar{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px;align-items:center}
-        .ph-search{flex:1 1 280px;position:relative}
-        .ph-search i{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:#94a3b8}
-        .ph-input,.ph-select{height:42px;border:1px solid #d7dee6;border-radius:10px;background:#fff;font-size:.88rem;color:var(--ph-ink)}
-        .ph-input{width:100%;padding:0 14px 0 40px}
-        .ph-select{padding:0 12px;min-width:140px}
-        .ph-input:focus,.ph-select:focus{outline:2px solid rgba(14,124,134,.25);border-color:var(--ph-accent)}
-        .ph-clear{background:none;border:none;color:var(--ph-ink);font-weight:600;font-size:.88rem;cursor:pointer;display:inline-flex;gap:6px;align-items:center;margin-left:auto}
-        .ph-clear:disabled{opacity:.4;cursor:default}
-        .ph-table-wrap{overflow-x:auto;border:1px solid var(--ph-line);border-radius:12px}
-        .ph-table{width:100%;border-collapse:collapse;font-size:.88rem}
-        .ph-table th{background:#f6f9fb;text-align:left;padding:14px 16px;font-weight:700;font-size:.82rem;white-space:nowrap}
-        .ph-table td{padding:14px 16px;border-top:1px solid var(--ph-line);vertical-align:middle}
-        .ph-table tbody tr:hover{background:#fafcfd}
-        .ph-table--compact td,.ph-table--compact th{padding:10px 12px}
+
+        /* ---- Summary cards (same styling as the Payments page; clickable here) ---- */
+        .pf-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+        .dm-card{background:var(--bg-card,#fff);border:1px solid #e6ebf1;border-radius:10px;padding:12px 14px;box-shadow:0 1px 2px rgba(15,23,42,.04);display:flex;flex-direction:column;gap:8px;transition:border-color .15s,box-shadow .15s}
+        .dm-card:hover{border-color:#d3dbe5;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+        .dm-card--click{width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer}
+        .dm-card--click.is-active{border-color:var(--ph-accent);box-shadow:0 0 0 1px var(--ph-accent)}
+        .dm-card__top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+        .dm-card__label{font-size:.75rem;font-weight:500;color:#64748b;line-height:1.3}
+        .dm-card__icon{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:.9rem;flex:none}
+        .dm-card__num{font-size:1.15rem;font-weight:700;line-height:1;letter-spacing:-.02em;color:#0f172a;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+        .dm-card__sub{font-size:.7rem;color:#64748b;line-height:1.3;padding-top:8px;border-top:1px solid #eef2f6}
+        .dm-card--primary .dm-card__icon{background:#eaf1ff;color:#2f5fd0}
+        .dm-card--success .dm-card__icon{background:#e7f6ee;color:#157a4b}
+        .dm-card--warning .dm-card__icon{background:#fdf1dd;color:#b26a00}
+        .dm-card--danger .dm-card__icon{background:#fdecec;color:#b42318}
+        .dm-card--info .dm-card__icon{background:#e6f5f8;color:#0e7490}
+        .dm-card--secondary .dm-card__icon{background:#eef1f5;color:#52607a}
+
+        /* ---- Filters (same as the Payments page) ---- */
+        .pf-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;align-items:end;padding:14px 16px;border-bottom:1px solid var(--border-subtle,#e5e8eb)}
+        .pf-filters .field{margin:0}
+        .ph-tabs-bar{padding:0 12px}
+
+        /* ---- List table cells ---- */
         .ph-num{color:var(--ph-muted);width:40px}
         .ph-patient{display:flex;align-items:center;gap:12px}
-        .ph-avatar{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:.82rem;flex:none}
+        .ph-avatar{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:.78rem;flex:none}
         .ph-avatar--blue{background:#dbeafe;color:#1d4ed8}.ph-avatar--green{background:#d1fae5;color:#047857}.ph-avatar--purple{background:#ede9fe;color:#6d28d9}.ph-avatar--orange{background:#ffedd5;color:#c2410c}.ph-avatar--pink{background:#fce7f3;color:#be185d}
         .ph-strong{font-weight:600}
         .ph-muted{color:var(--ph-muted);font-size:.78rem}
@@ -377,22 +390,20 @@ export default function Pharmacy() {
         .ph-pill__dot{width:7px;height:7px;border-radius:50%;background:currentColor}
         .ph-pill--amber{background:#fff1d6;color:#b45309}.ph-pill--blue{background:#dbeafe;color:#1d4ed8}.ph-pill--green{background:#d1fae5;color:#047857}.ph-pill--red{background:#fee2e2;color:#b91c1c}.ph-pill--slate{background:#e2e8f0;color:#475569}
         .ph-actions{display:flex;align-items:center;gap:8px;justify-content:flex-end}
-        .ph-actions .btn{height:36px;border-radius:10px;background:#fff;border:1px solid #cfd8e1;color:var(--ph-ink);font-weight:600}
         .ph-icon-btn{width:32px;height:32px;border:none;background:none;border-radius:8px;cursor:pointer;color:#475569}
         .ph-icon-btn:hover{background:#eef2f6}
         .ph-kebab{position:relative}
         .ph-menu{position:absolute;right:0;top:34px;z-index:20;background:#fff;border:1px solid var(--ph-line);border-radius:12px;box-shadow:0 10px 30px rgba(15,42,61,.14);min-width:190px;padding:6px}
         .ph-menu button{display:block;width:100%;text-align:left;padding:9px 12px;border:none;background:none;border-radius:8px;font-size:.85rem;cursor:pointer}
         .ph-menu button:hover{background:#f1f5f9}
-        .ph-foot{display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:12px;flex-wrap:wrap}
-        .ph-pager{display:flex;gap:8px;align-items:center}
-        .ph-page-btn{min-width:38px;height:38px;border-radius:10px;border:1px solid #d7dee6;background:#fff;cursor:pointer;font-weight:600}
-        .ph-page-btn.is-on{background:var(--ph-accent);border-color:var(--ph-accent);color:#fff}
-        .ph-page-btn:disabled{opacity:.45;cursor:default}
-        .ph-empty{text-align:center;padding:48px 16px;color:var(--ph-muted)}
-        .ph-empty i{font-size:2rem;color:#94a3b8}
-        .ph-empty h3{margin:10px 0 4px;color:var(--ph-ink);font-size:1.05rem}
-        /* patient modal */
+
+        /* ---- Patient modal ---- */
+        .ph-table-wrap{overflow-x:auto;border:1px solid var(--ph-line);border-radius:12px}
+        .ph-table{width:100%;border-collapse:collapse;font-size:.88rem}
+        .ph-table th{background:#f6f9fb;text-align:left;padding:14px 16px;font-weight:700;font-size:.82rem;white-space:nowrap}
+        .ph-table td{padding:14px 16px;border-top:1px solid var(--ph-line);vertical-align:middle}
+        .ph-table tbody tr:hover{background:#fafcfd}
+        .ph-table--compact td,.ph-table--compact th{padding:10px 12px}
         .ph-rx-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
         .ph-hint{background:#f1f7fd;border:1px solid #dbe8f5;color:#1e3a5f;border-radius:10px;padding:10px 12px;font-size:.82rem;margin-bottom:12px}
         .ph-stock{font-size:.7rem;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
@@ -412,8 +423,6 @@ export default function Pharmacy() {
         .ph-stock-edit{display:flex;flex-direction:column;gap:4px}
         .ph-stock-edit__row{display:flex;gap:4px;align-items:center}
         .ph-stock-edit .ph-qty{width:88px}
-        @media (max-width:1100px){.ph-cards{grid-template-columns:repeat(2,1fr)}}
-        @media (max-width:560px){.ph-cards{grid-template-columns:1fr}}
       `}</style>
 
       <div className="page-header">
@@ -430,156 +439,181 @@ export default function Pharmacy() {
         </div>
       </div>
 
-      <div className="ph-shell">
-        {error && <div className="ph-alert"><i className="bi bi-exclamation-circle me-1" /> {error}</div>}
+      {error && <div className="ph-alert"><i className="bi bi-exclamation-circle me-1" /> {error}</div>}
 
-        <div className="ph-cards">
-          {CARDS.map((c) => (
-            <button key={c.key} className={`ph-card ph-card--${c.tone} ${tab === c.key ? "is-active" : ""}`} onClick={() => switchTab(c.key)}>
-              <span className="ph-card__icon"><i className={`bi ${c.icon}`} /></span>
-              <span>
-                <div className="ph-card__title">{c.title}</div>
-                <div className="ph-card__num">{cardCounts[c.key]}</div>
-                <div className="ph-card__sub"><span className="ph-card__dot" />{c.sub}</div>
-              </span>
-              <i className="bi bi-chevron-right ph-card__chev" />
+      {/* Summary cards — click one to open that tab */}
+      <div className="pf-summary">
+        {CARDS.map((c) => (
+          <SummaryCard
+            key={c.key}
+            icon={c.icon}
+            variant={c.variant}
+            label={c.title}
+            value={cardCounts[c.key]}
+            sub={c.sub}
+            active={tab === c.key}
+            onClick={() => switchTab(c.key)}
+          />
+        ))}
+      </div>
+
+      <div className="card">
+        {/* Tabs */}
+        <div className="tabs ph-tabs-bar" role="tablist">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.key}
+              className={`tabs__item ${tab === t.key ? "is-active" : ""}`}
+              onClick={() => switchTab(t.key)}
+            >
+              <i className={`bi ${t.icon} me-1`} />
+              {t.label}
+              <span className="badge badge-primary" style={{ marginLeft: 8 }}>{counts[t.key]}</span>
             </button>
           ))}
         </div>
 
-        <div className="ph-panel">
-          <div className="ph-tabs" role="tablist">
-            {TABS.map((t) => (
-              <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
-                className={`ph-tab ${tab === t.key ? "is-active" : ""}`} onClick={() => switchTab(t.key)}>
-                <i className={`bi ${t.icon}`} /> {t.label}
-                <span className="ph-tab__count">{counts[t.key]}</span>
-              </button>
-            ))}
+        <div className="card-header">
+          <SearchBar
+            key={searchKey}
+            placeholder="Search by patient name, branch, medicine, or ID..."
+            onSearch={(val) => setQ(val)}
+            delay={300}
+          />
+          <div>
+            <span className="text-muted text-sm">
+              {total} {unitLabel}{total !== 1 ? "s" : ""}
+            </span>
           </div>
+        </div>
 
-          <div className="ph-body">
-            <div className="ph-toolbar">
-              <div className="ph-search">
-                <i className="bi bi-search" />
-                <input className="ph-input" placeholder="Search by patient name, branch, medicine, or ID..."
-                  value={q} onChange={(e) => setQ(e.target.value)} />
-              </div>
-              <select className="ph-select" value={branchF} onChange={(e) => setBranchF(e.target.value)}>
-                <option value="">All Branches</option>
-                {branchOptions.map((b) => <option key={b} value={b}>{b}</option>)}
-              </select>
-              <select className="ph-select" value={medF} onChange={(e) => setMedF(e.target.value)}>
-                <option value="">All Medicines</option>
-                {medOptions.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
-              <select className="ph-select" value={statusF} onChange={(e) => setStatusF(e.target.value)}>
-                <option value="">All Status</option>
-                {statusOptions.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-              <button className="ph-clear" onClick={clearFilters} disabled={!hasFilters}>
-                <i className="bi bi-sliders" /> Clear
-              </button>
-            </div>
+        {/* Filters: branch, medicine, status */}
+        <div className="pf-filters">
+          <div className="field">
+            <label className="field-label" htmlFor="ph_branch">Branch</label>
+            <select id="ph_branch" className="select" value={branchF} onChange={(e) => setBranchF(e.target.value)}>
+              <option value="">All branches</option>
+              {branchOptions.map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="ph_med">Medicine</label>
+            <select id="ph_med" className="select" value={medF} onChange={(e) => setMedF(e.target.value)}>
+              <option value="">All medicines</option>
+              {medOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="ph_status">Status</label>
+            <select id="ph_status" className="select" value={statusF} onChange={(e) => setStatusF(e.target.value)}>
+              <option value="">All statuses</option>
+              {statusOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <button type="button" className="btn btn-secondary" onClick={clearFilters} disabled={!hasFilters} style={{ width: "100%" }}>
+              <i className="bi bi-x-circle me-1" />
+              Clear filters
+            </button>
+          </div>
+        </div>
 
-            <div className="ph-table-wrap">
-              <table className="ph-table">
-                <thead>
-                  <tr>
-                    <th>#</th><th>Patient</th><th>Branch</th><th>Medicine</th>
-                    {isHistory ? (<><th>Qty</th><th>Method</th><th>Status</th><th>Dispensed</th><th>Completed</th></>) : (
+        <div className="card-body p-0" style={{ marginTop: 12 }}>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>#</th><th>Patient</th><th>Branch</th><th>Medicine</th>
+                  {isHistory ? (<><th>Qty</th><th>Method</th><th>Status</th><th>Dispensed</th><th>Completed</th></>) : (
+                    <>
+                      <th>Items</th>
+                      {tab !== "pending" && <th>Balance</th>}
+                      <th>Status</th>
+                    </>
+                  )}
+                  <th style={{ textAlign: "right" }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.length === 0 && (
+                  <tr><td colSpan={colSpan}>
+                    <div className="empty-state">
+                      <div className="empty-state__icon">
+                        <i className={`bi ${TABS.find((t) => t.key === tab).icon}`} />
+                      </div>
+                      <h3 className="empty-state__title">{hasFilters ? "No matches" : "Nothing here"}</h3>
+                      <p className="empty-state__desc">{hasFilters ? "Try changing or clearing the filters." : "All caught up."}</p>
+                    </div>
+                  </td></tr>
+                )}
+                {pageRows.map((g, i) => (
+                  <tr key={g.key}>
+                    <td className="ph-num">{start + i + 1}</td>
+                    <td>
+                      <div className="ph-patient">
+                        <Avatar name={g.patient_name} />
+                        <div>
+                          <div className="ph-strong">{g.patient_name}</div>
+                          <div className="ph-muted">{g.hospital_number || "—"}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td>{g.branch_name || "—"}</td>
+                    <td><MedCell items={g.items} /></td>
+                    {isHistory ? (
                       <>
-                        <th>Items</th>
-                        {tab !== "pending" && <th>Balance</th>}
-                        <th>Status</th>
+                        <td>{g.quantity_dispensed}</td>
+                        <td>{g.payment_method}</td>
+                        <td><Pill tone={DISPENSE_TONE[g.items[0].status] || "slate"}>{g.status}</Pill></td>
+                        <td>{g.dispensed_at ? formatDateTime(g.dispensed_at) : "—"}</td>
+                        <td>{g.completed_at ? formatDateTime(g.completed_at) : "—"}</td>
+                      </>
+                    ) : (
+                      <>
+                        <td>{g.items.length}</td>
+                        {tab !== "pending" && <td className="ph-strong">{formatCurrency(g.balance)}</td>}
+                        <td><Pill tone={GROUP_TONE[g.status] || "slate"}>{g.status}</Pill></td>
                       </>
                     )}
-                    <th style={{ textAlign: "right" }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageRows.length === 0 && (
-                    <tr><td colSpan={colSpan}>
-                      <div className="ph-empty">
-                        <i className={`bi ${TABS.find((t) => t.key === tab).icon}`} />
-                        <h3>{hasFilters ? "No matches" : "Nothing here"}</h3>
-                        <div>{hasFilters ? "Try changing or clearing the filters." : "All caught up."}</div>
-                      </div>
-                    </td></tr>
-                  )}
-                  {pageRows.map((g, i) => (
-                    <tr key={g.key}>
-                      <td className="ph-num">{start + i + 1}</td>
-                      <td>
-                        <div className="ph-patient">
-                          <Avatar name={g.patient_name} />
-                          <div>
-                            <div className="ph-strong">{g.patient_name}</div>
-                            <div className="ph-muted">{g.hospital_number || "—"}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td>{g.branch_name || "—"}</td>
-                      <td><MedCell items={g.items} /></td>
-                      {isHistory ? (
-                        <>
-                          <td>{g.quantity_dispensed}</td>
-                          <td>{g.payment_method}</td>
-                          <td><Pill tone={DISPENSE_TONE[g.items[0].status] || "slate"}>{g.status}</Pill></td>
-                          <td>{g.dispensed_at ? formatDateTime(g.dispensed_at) : "—"}</td>
-                          <td>{g.completed_at ? formatDateTime(g.completed_at) : "—"}</td>
-                        </>
-                      ) : (
-                        <>
-                          <td>{g.items.length}</td>
-                          {tab !== "pending" && <td className="ph-strong">{formatCurrency(g.balance)}</td>}
-                          <td><Pill tone={GROUP_TONE[g.status] || "slate"}>{g.status}</Pill></td>
-                        </>
-                      )}
-                      <td>
-                        <div className="ph-actions">
-                          <PatientHistoryButton patientId={g.patient} patientName={g.patient_name} label="History" />
-                          {!isHistory && (
-                            <>
-                              <button className="ph-btn ph-btn--primary ph-btn--sm" onClick={() => setOpenKey(g.key)}>
-                                <i className={`bi ${tab === "pending" && g.status === "Pending" ? "bi-play-circle" : "bi-eye"}`} />
-                                {tab === "pending" && g.status !== "Pending" ? "View" : cta}
+                    <td>
+                      <div className="ph-actions">
+                        <PatientHistoryButton patientId={g.patient} patientName={g.patient_name} label="History" />
+                        {!isHistory && (
+                          <>
+                            <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpenKey(g.key)}>
+                              <i className={`bi ${tab === "pending" && g.status === "Pending" ? "bi-play-circle" : "bi-eye"} me-1`} />
+                              {tab === "pending" && g.status !== "Pending" ? "View" : cta}
+                            </button>
+                            <div className="ph-kebab" onClick={(e) => e.stopPropagation()}>
+                              <button type="button" className="ph-icon-btn" aria-label="More" onClick={() => setMenuKey(menuKey === g.key ? null : g.key)}>
+                                <i className="bi bi-three-dots-vertical" />
                               </button>
-                              <div className="ph-kebab" onClick={(e) => e.stopPropagation()}>
-                                <button className="ph-icon-btn" aria-label="More" onClick={() => setMenuKey(menuKey === g.key ? null : g.key)}>
-                                  <i className="bi bi-three-dots-vertical" />
-                                </button>
-                                {menuKey === g.key && (
-                                  <div className="ph-menu">
-                                    <button onClick={() => { setOpenKey(g.key); setMenuKey(null); }}>View all medicines</button>
-                                    <button onClick={() => { navigator.clipboard?.writeText(g.hospital_number || ""); setMenuKey(null); }}>Copy patient number</button>
-                                  </div>
-                                )}
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="ph-foot">
-              <span className="ph-muted" style={{ fontSize: ".85rem" }}>
-                {total === 0 ? "No results" : `Showing ${start + 1}–${Math.min(start + perPage, total)} of ${total} ${isHistory ? "dispenses" : "patients"}`}
-              </span>
-              <div className="ph-pager">
-                <button className="ph-page-btn" disabled={cur <= 1} onClick={() => setPage(cur - 1)}><i className="bi bi-chevron-left" /></button>
-                <span className="ph-page-btn is-on" style={{ display: "grid", placeItems: "center" }}>{cur}</span>
-                <button className="ph-page-btn" disabled={cur >= pages} onClick={() => setPage(cur + 1)}><i className="bi bi-chevron-right" /></button>
-                <select className="ph-select" style={{ minWidth: 110 }} value={perPage} onChange={(e) => setPerPage(Number(e.target.value))}>
-                  {[10, 20, 50].map((n) => <option key={n} value={n}>{n} / page</option>)}
-                </select>
-              </div>
-            </div>
+                              {menuKey === g.key && (
+                                <div className="ph-menu">
+                                  <button type="button" onClick={() => { setOpenKey(g.key); setMenuKey(null); }}>View all medicines</button>
+                                  <button type="button" onClick={() => { navigator.clipboard?.writeText(g.hospital_number || ""); setMenuKey(null); }}>Copy patient number</button>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
+
+          <Pagination
+            page={cur}
+            count={total}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
         </div>
       </div>
 

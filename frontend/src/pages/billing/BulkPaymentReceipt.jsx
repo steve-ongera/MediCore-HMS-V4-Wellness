@@ -84,279 +84,322 @@ export default function BulkPaymentReceipt() {
   /**
    * Generates the A5 receipt PDF (jsPDF + jspdf-autotable) in the clinic format:
    * header, title, info table, invoices table, total, QR + stamp, signatures, footer.
-   * Normally one page; if there are many invoices the table flows onto extra
-   * pages and the QR/stamp/signature block always lands on the last page.
+   *
+   * STRICTLY ONE PAGE: the receipt is first drawn at normal size. If that spills
+   * onto a second page, it is redrawn at progressively smaller scale (fonts,
+   * spacing, cell padding, header, QR / stamp / signature block) until it fits
+   * on a single page.
    */
   const generatePdf = async () => {
     if (!receipt) return null;
 
-    const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
-    const pageWidth = doc.internal.pageSize.getWidth(); // 148
-    const pageHeight = doc.internal.pageSize.getHeight(); // 210
-    const marginX = 10;
-    const year = new Date().getFullYear();
-
+    // ---------- 1. Load async assets ONCE ----------
     const [base64LogoLeft, base64LogoRight, base64Qr] = await Promise.all([
       getImageBase64(RC_LOGOS.left),
       getImageBase64(RC_LOGOS.right),
       getImageBase64(receipt.qr_code_url),
     ]);
 
-    // --- Header: logo at the far LEFT, logo at the far RIGHT,
-    //     clinic details centred between them ---
-    const LOGO_TOP = 6;
-    const LOGO_MAX_H = 13;
-    const LOGO_MAX_W = 22; // kept narrow so the centred text never runs under a logo
+    const year = new Date().getFullYear();
+    const lines = receipt.lines || [];
+    const methodLabel = METHOD_LABEL[receipt.method] || receipt.method || "N/A";
 
-    const drawLogo = (base64, side) => {
-      if (!base64) return;
-      const props = doc.getImageProperties(base64);
-      const ratio = props.width / props.height || 1;
-      let drawW = LOGO_MAX_H * ratio;
-      let drawH = LOGO_MAX_H;
-      if (drawW > LOGO_MAX_W) {
-        drawW = LOGO_MAX_W;
-        drawH = drawW / ratio;
+    // ---------- 2. Render function (pure drawing, sync) ----------
+    // s = 1 is the normal size. Smaller s = tighter spacing + smaller text.
+    const render = (s) => {
+      const f = s >= 1 ? 1 : 0.65 + 0.35 * s; // font scale (shrinks slower than spacing)
+      const hs = s >= 1 ? 1 : 0.6 + 0.4 * s; // header scale
+      const bs = Math.max(s, 0.5); // bottom-block (QR / stamp / signatures) scale
+      const F = (n) => n * f;
+      const G = (n) => n * s;
+      const pad = (base) => Math.max(0.4, base * s);
+
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
+      const pageWidth = doc.internal.pageSize.getWidth(); // 148
+      const pageHeight = doc.internal.pageSize.getHeight(); // 210
+      const marginX = s >= 1 ? 10 : 6 + 4 * s;
+
+      // --- Header: logo at the far LEFT, logo at the far RIGHT,
+      //     clinic details centred between them ---
+      const LOGO_TOP = 6 * hs;
+      const LOGO_MAX_H = 13 * hs;
+      const LOGO_MAX_W = 22 * hs; // kept narrow so the centred text never runs under a logo
+
+      const drawLogo = (base64, side) => {
+        if (!base64) return;
+        const props = doc.getImageProperties(base64);
+        const ratio = props.width / props.height || 1;
+        let drawW = LOGO_MAX_H * ratio;
+        let drawH = LOGO_MAX_H;
+        if (drawW > LOGO_MAX_W) {
+          drawW = LOGO_MAX_W;
+          drawH = drawW / ratio;
+        }
+        const x = side === "left" ? marginX : pageWidth - marginX - drawW;
+        const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
+        doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
+      };
+
+      drawLogo(base64LogoLeft, "left");
+      drawLogo(base64LogoRight, "right");
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(F(13));
+      doc.setTextColor(...RC_NAVY);
+      doc.text(CLINIC.name, pageWidth / 2, 11 * hs, { align: "center" });
+
+      if (CLINIC.subtitle) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(F(7.5));
+        doc.setTextColor(...RC_NAVY);
+        doc.text(CLINIC.subtitle, pageWidth / 2, 15 * hs, { align: "center" });
       }
-      const x = side === "left" ? marginX : pageWidth - marginX - drawW;
-      const yPos = LOGO_TOP + (LOGO_MAX_H - drawH) / 2; // vertically centre each logo
-      doc.addImage(base64, "PNG", x, yPos, drawW, drawH);
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(F(6.5));
+      doc.setTextColor(...RC_BLACK);
+      doc.text(CLINIC.addressLine1, pageWidth / 2, 18.5 * hs, { align: "center" });
+      doc.text(CLINIC.addressLine2, pageWidth / 2, 21.5 * hs, { align: "center" });
+
+      if (CLINIC.motto) {
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(F(6.5));
+        doc.setTextColor(110, 110, 110);
+        doc.text(CLINIC.motto, pageWidth / 2, 24.5 * hs, { align: "center" });
+      }
+
+      doc.setDrawColor(...RC_NAVY);
+      doc.setLineWidth(0.6);
+      doc.line(marginX, 26.8 * hs, pageWidth - marginX, 26.8 * hs);
+
+      // --- Title (generated date sits on the right of the title row) ---
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(F(9.5));
+      doc.setTextColor(...RC_NAVY);
+      doc.text("COMBINED PAYMENT RECEIPT", pageWidth / 2, 31.5 * hs, { align: "center" });
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(F(5.5));
+      doc.setTextColor(110, 110, 110);
+      doc.text(
+        `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
+        pageWidth - marginX,
+        31.5 * hs,
+        { align: "right" }
+      );
+
+      // --- Receipt no + date ---
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(F(7.5));
+      doc.setTextColor(...RC_BLACK);
+      doc.text(`Receipt No: ${receipt.receipt_number || "N/A"}`, marginX, 36.5 * hs);
+      doc.text(`Date: ${new Date(receipt.paid_at).toLocaleString("en-KE")}`, pageWidth - marginX, 36.5 * hs, {
+        align: "right",
+      });
+
+      // --- Bottom block geometry (pinned from the page bottom, scales with bs) ---
+      const footerLineY = pageHeight - 15;
+      const sigY = footerLineY - 12 * bs;
+      const qrSize = 28 * bs;
+      const qrX = marginX;
+      const qrY = sigY - qrSize - 10 * bs;
+
+      // --- Info table ---
+      autoTable(doc, {
+        startY: 39.5 * hs,
+        margin: { left: marginX, right: marginX },
+        pageBreak: "avoid",
+        body: [
+          ["Patient", receipt.patient_name || "N/A"],
+          ["Hospital No", receipt.hospital_number || "N/A"],
+          ["Payment Method", methodLabel],
+          ["Reference", receipt.reference_number || "-"],
+          ["Invoices Covered", `${lines.length} invoice(s)`],
+          ["Received By", receipt.cashier_name || "N/A"],
+        ],
+        theme: "grid",
+        styles: {
+          font: "helvetica",
+          fontSize: F(7.5),
+          cellPadding: pad(1.3),
+          lineColor: RC_BORDER,
+          lineWidth: 0.2,
+          textColor: RC_BLACK,
+          overflow: "ellipsize",
+        },
+        columnStyles: {
+          0: { fontStyle: "bold", cellWidth: 30, fillColor: RC_GREY },
+          1: { cellWidth: "auto" },
+        },
+      });
+
+      // --- Invoices table ---
+      // Bottom margin keeps the table (and the total row below it) clear of the
+      // QR / stamp / signature block, so overflowing rows are what trigger a shrink.
+      autoTable(doc, {
+        startY: doc.lastAutoTable.finalY + G(3),
+        margin: {
+          top: 14,
+          left: marginX,
+          right: marginX,
+          bottom: pageHeight - qrY + G(12),
+        },
+        head: [["Invoice #", "Service", "Type", "Receipt #", "Amount Paid"]],
+        body: lines.map((line) => [
+          line.invoice_number || "-",
+          line.invoice_description || "-",
+          line.invoice_source_type || "-",
+          line.receipt_number || "-",
+          formatCurrency(line.amount_applied),
+        ]),
+        theme: "grid",
+        styles: {
+          font: "helvetica",
+          fontSize: F(6.8),
+          cellPadding: pad(1),
+          overflow: "linebreak",
+          textColor: RC_BLACK,
+          lineColor: [191, 191, 191],
+          lineWidth: 0.2,
+          valign: "middle",
+        },
+        headStyles: { fillColor: RC_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: RC_NAVY },
+        alternateRowStyles: { fillColor: RC_GREY },
+        columnStyles: {
+          0: { cellWidth: 24 },
+          1: { cellWidth: "auto" },
+          2: { cellWidth: 20 },
+          3: { cellWidth: 26 },
+          4: { cellWidth: 22, halign: "right", fontStyle: "bold" },
+        },
+      });
+
+      // --- Total paid ---
+      autoTable(doc, {
+        startY: doc.lastAutoTable.finalY + G(3),
+        margin: { left: pageWidth / 2, right: marginX },
+        pageBreak: "avoid",
+        body: [["Total Paid", formatCurrency(receipt.total_amount)]],
+        theme: "grid",
+        styles: {
+          font: "helvetica",
+          fontSize: F(8.5),
+          cellPadding: pad(1.3),
+          lineColor: RC_BORDER,
+          lineWidth: 0.2,
+          textColor: RC_BLACK,
+          fontStyle: "bold",
+        },
+        columnStyles: {
+          0: { fillColor: RC_GREY, cellWidth: 26 },
+          1: { halign: "right" },
+        },
+      });
+
+      // ================================================================
+      // BOTTOM BLOCK: QR + stamp -> signatures
+      // If the tables reach into it, it moves to a 2nd page (which makes this
+      // attempt fail the one-page check and triggers a tighter scale).
+      // ================================================================
+      if (doc.lastAutoTable.finalY > qrY - G(3)) {
+        doc.addPage();
+      }
+
+      if (base64Qr) {
+        doc.addImage(base64Qr, "PNG", qrX, qrY, qrSize, qrSize);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(F(6));
+        doc.setTextColor(110, 110, 110);
+        doc.text("Scan to verify this receipt", qrX + qrSize / 2, qrY + qrSize + 3, { align: "center" });
+      } else {
+        doc.setDrawColor(...RC_BORDER);
+        doc.setLineWidth(0.2);
+        doc.rect(qrX, qrY, qrSize, qrSize);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(F(6));
+        doc.setTextColor(110, 110, 110);
+        doc.text("Verification QR", qrX + qrSize / 2, qrY + qrSize / 2 - 1, { align: "center" });
+        doc.text("unavailable", qrX + qrSize / 2, qrY + qrSize / 2 + 3, { align: "center" });
+      }
+
+      // Official stamp box
+      const stampX = qrX + qrSize + 5;
+      const stampWidth = pageWidth - stampX - marginX;
+      doc.setDrawColor(...RC_BLACK);
+      doc.setLineWidth(0.25);
+      doc.rect(stampX, qrY, stampWidth, qrSize);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(F(7));
+      doc.setTextColor(...RC_BLACK);
+      doc.text("Official Clinic Stamp", stampX + stampWidth / 2, qrY + 5 * bs, { align: "center" });
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(F(6));
+      doc.setTextColor(120, 120, 120);
+      doc.text("(Stamp here)", stampX + stampWidth / 2, qrY + qrSize / 2 + 2, { align: "center" });
+
+      // Signature lines
+      doc.setDrawColor(...RC_BLACK);
+      doc.setLineWidth(0.25);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(F(7));
+      doc.setTextColor(...RC_BLACK);
+      doc.text("Cashier's Signature:", marginX, sigY);
+      doc.line(marginX, sigY + 6 * bs, pageWidth / 2 - 3, sigY + 6 * bs);
+      doc.text("Patient's Signature:", pageWidth / 2 + 3, sigY);
+      doc.line(pageWidth / 2 + 3, sigY + 6 * bs, pageWidth - marginX, sigY + 6 * bs);
+
+      // ---- FOOTER on every page (fixed size) ----
+      const totalPages = doc.internal.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+
+        doc.setDrawColor(...RC_BLACK);
+        doc.setLineWidth(0.15);
+        doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(6);
+        doc.setTextColor(...RC_BLACK);
+        doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, marginX, footerLineY + 4);
+
+        if (CLINIC.poweredBy) {
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(5.5);
+          doc.setTextColor(90, 90, 90);
+          doc.text(CLINIC.poweredBy, pageWidth - marginX, footerLineY + 4, { align: "right" });
+        }
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(5.2);
+        doc.setTextColor(90, 90, 90);
+        doc.text("This is an official payment receipt. Duplication is prohibited.", marginX, footerLineY + 7.5);
+
+        if (totalPages > 1) {
+          doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, footerLineY + 7.5, { align: "right" });
+        }
+      }
+
+      return doc;
     };
 
-    drawLogo(base64LogoLeft, "left");
-    drawLogo(base64LogoRight, "right");
+    // ---------- 3. Strict one-page fit ----------
+    let best = render(1);
+    let bestPages = best.internal.getNumberOfPages();
 
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(13);
-    doc.setTextColor(...RC_NAVY);
-    doc.text(CLINIC.name, pageWidth / 2, 11, { align: "center" });
-
-    if (CLINIC.subtitle) {
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.5);
-      doc.setTextColor(...RC_NAVY);
-      doc.text(CLINIC.subtitle, pageWidth / 2, 15, { align: "center" });
-    }
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(6.5);
-    doc.setTextColor(...RC_BLACK);
-    doc.text(CLINIC.addressLine1, pageWidth / 2, 18.5, { align: "center" });
-    doc.text(CLINIC.addressLine2, pageWidth / 2, 21.5, { align: "center" });
-
-    if (CLINIC.motto) {
-      doc.setFont("helvetica", "italic");
-      doc.setFontSize(6.5);
-      doc.setTextColor(110, 110, 110);
-      doc.text(CLINIC.motto, pageWidth / 2, 24.5, { align: "center" });
-    }
-
-    doc.setDrawColor(...RC_NAVY);
-    doc.setLineWidth(0.6);
-    doc.line(marginX, 26.8, pageWidth - marginX, 26.8);
-
-    // --- Title (generated date sits on the right of the title row,
-    //     because the top-right corner is now taken by the logo) ---
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(9.5);
-    doc.setTextColor(...RC_NAVY);
-    doc.text("COMBINED PAYMENT RECEIPT", pageWidth / 2, 31.5, { align: "center" });
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(5.5);
-    doc.setTextColor(110, 110, 110);
-    doc.text(
-      `Generated ${new Date().toLocaleDateString("en-KE", { year: "numeric", month: "long", day: "numeric" })}`,
-      pageWidth - marginX,
-      31.5,
-      { align: "right" }
-    );
-
-    // --- Receipt no + date ---
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
-    doc.setTextColor(...RC_BLACK);
-    doc.text(`Receipt No: ${receipt.receipt_number || "N/A"}`, marginX, 36.5);
-    doc.text(`Date: ${new Date(receipt.paid_at).toLocaleString("en-KE")}`, pageWidth - marginX, 36.5, {
-      align: "right",
-    });
-
-    // --- Info table ---
-    const methodLabel = METHOD_LABEL[receipt.method] || receipt.method || "N/A";
-    autoTable(doc, {
-      startY: 39.5,
-      margin: { left: marginX, right: marginX },
-      pageBreak: "avoid",
-      body: [
-        ["Patient", receipt.patient_name || "N/A"],
-        ["Hospital No", receipt.hospital_number || "N/A"],
-        ["Payment Method", methodLabel],
-        ["Reference", receipt.reference_number || "-"],
-        ["Invoices Covered", `${receipt.lines?.length || 0} invoice(s)`],
-        ["Received By", receipt.cashier_name || "N/A"],
-      ],
-      theme: "grid",
-      styles: {
-        font: "helvetica",
-        fontSize: 7.5,
-        cellPadding: 1.3,
-        lineColor: RC_BORDER,
-        lineWidth: 0.2,
-        textColor: RC_BLACK,
-        overflow: "ellipsize",
-      },
-      columnStyles: {
-        0: { fontStyle: "bold", cellWidth: 30, fillColor: RC_GREY },
-        1: { cellWidth: "auto" },
-      },
-    });
-
-    // --- Invoices table ---
-    const lines = receipt.lines || [];
-    autoTable(doc, {
-      startY: doc.lastAutoTable.finalY + 3,
-      margin: { top: 14, left: marginX, right: marginX, bottom: 24 },
-      head: [["Invoice #", "Service", "Type", "Receipt #", "Amount Paid"]],
-      body: lines.map((line) => [
-        line.invoice_number || "-",
-        line.invoice_description || "-",
-        line.invoice_source_type || "-",
-        line.receipt_number || "-",
-        formatCurrency(line.amount_applied),
-      ]),
-      theme: "grid",
-      styles: {
-        font: "helvetica",
-        fontSize: 6.8,
-        cellPadding: 1,
-        overflow: "linebreak",
-        textColor: RC_BLACK,
-        lineColor: [191, 191, 191],
-        lineWidth: 0.2,
-        valign: "middle",
-      },
-      headStyles: { fillColor: RC_NAVY, textColor: [255, 255, 255], fontStyle: "bold", lineColor: RC_NAVY },
-      alternateRowStyles: { fillColor: RC_GREY },
-      columnStyles: {
-        0: { cellWidth: 24 },
-        1: { cellWidth: "auto" },
-        2: { cellWidth: 20 },
-        3: { cellWidth: 26 },
-        4: { cellWidth: 22, halign: "right", fontStyle: "bold" },
-      },
-    });
-
-    // --- Total paid ---
-    autoTable(doc, {
-      startY: doc.lastAutoTable.finalY + 3,
-      margin: { left: pageWidth / 2, right: marginX },
-      pageBreak: "avoid",
-      body: [["Total Paid", formatCurrency(receipt.total_amount)]],
-      theme: "grid",
-      styles: {
-        font: "helvetica",
-        fontSize: 8.5,
-        cellPadding: 1.3,
-        lineColor: RC_BORDER,
-        lineWidth: 0.2,
-        textColor: RC_BLACK,
-        fontStyle: "bold",
-      },
-      columnStyles: {
-        0: { fillColor: RC_GREY, cellWidth: 26 },
-        1: { halign: "right" },
-      },
-    });
-
-    // ================================================================
-    // BOTTOM BLOCK pinned from page bottom: QR + stamp -> signatures
-    // (if the tables reach into it, it moves to a fresh last page)
-    // ================================================================
-    const footerLineY = pageHeight - 15;
-    const sigY = footerLineY - 12;
-    const qrSize = 28;
-    const qrX = marginX;
-    const qrY = sigY - qrSize - 10;
-
-    if (doc.lastAutoTable.finalY > qrY - 3) {
-      doc.addPage();
-    }
-
-    if (base64Qr) {
-      doc.addImage(base64Qr, "PNG", qrX, qrY, qrSize, qrSize);
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(6);
-      doc.setTextColor(110, 110, 110);
-      doc.text("Scan to verify this receipt", qrX + qrSize / 2, qrY + qrSize + 3, { align: "center" });
-    } else {
-      doc.setDrawColor(...RC_BORDER);
-      doc.setLineWidth(0.2);
-      doc.rect(qrX, qrY, qrSize, qrSize);
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(6);
-      doc.setTextColor(110, 110, 110);
-      doc.text("Verification QR", qrX + qrSize / 2, qrY + qrSize / 2 - 1, { align: "center" });
-      doc.text("unavailable", qrX + qrSize / 2, qrY + qrSize / 2 + 3, { align: "center" });
-    }
-
-    // Official stamp box
-    const stampX = qrX + qrSize + 5;
-    const stampWidth = pageWidth - stampX - marginX;
-    doc.setDrawColor(...RC_BLACK);
-    doc.setLineWidth(0.25);
-    doc.rect(stampX, qrY, stampWidth, qrSize);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
-    doc.setTextColor(...RC_BLACK);
-    doc.text("Official Clinic Stamp", stampX + stampWidth / 2, qrY + 5, { align: "center" });
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(6);
-    doc.setTextColor(120, 120, 120);
-    doc.text("(Stamp here)", stampX + stampWidth / 2, qrY + qrSize / 2 + 2, { align: "center" });
-
-    // Signature lines
-    doc.setDrawColor(...RC_BLACK);
-    doc.setLineWidth(0.25);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
-    doc.setTextColor(...RC_BLACK);
-    doc.text("Cashier's Signature:", marginX, sigY);
-    doc.line(marginX, sigY + 6, pageWidth / 2 - 3, sigY + 6);
-    doc.text("Patient's Signature:", pageWidth / 2 + 3, sigY);
-    doc.line(pageWidth / 2 + 3, sigY + 6, pageWidth - marginX, sigY + 6);
-
-    // ---- FOOTER on every page ----
-    const totalPages = doc.internal.getNumberOfPages();
-    for (let p = 1; p <= totalPages; p++) {
-      doc.setPage(p);
-
-      doc.setDrawColor(...RC_BLACK);
-      doc.setLineWidth(0.15);
-      doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(6);
-      doc.setTextColor(...RC_BLACK);
-      doc.text(`© ${year} ${CLINIC.footerName}. All rights reserved.`, marginX, footerLineY + 4);
-
-      if (CLINIC.poweredBy) {
-        doc.setFont("helvetica", "italic");
-        doc.setFontSize(5.5);
-        doc.setTextColor(90, 90, 90);
-        doc.text(CLINIC.poweredBy, pageWidth - marginX, footerLineY + 4, { align: "right" });
-      }
-
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(5.2);
-      doc.setTextColor(90, 90, 90);
-      doc.text("This is an official payment receipt. Duplication is prohibited.", marginX, footerLineY + 7.5);
-
-      if (totalPages > 1) {
-        doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, footerLineY + 7.5, { align: "right" });
+    if (bestPages > 1) {
+      // Try progressively tighter scales; stop at the first single-page result
+      for (let s = 0.95; s >= 0.2; s -= 0.05) {
+        const candidate = render(s);
+        const pages = candidate.internal.getNumberOfPages();
+        if (pages < bestPages) {
+          best = candidate;
+          bestPages = pages;
+        }
+        if (pages === 1) break;
       }
     }
 
-    return doc;
+    return best;
   };
 
   const handlePrint = async () => {
