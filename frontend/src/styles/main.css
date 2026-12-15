@@ -5519,3 +5519,7 @@ fieldset legend {
 .tabs__item { flex: 0 0 auto; white-space: nowrap; }
 
 
+.me-1 { margin-right: var(--space-1); }
+.me-2 { margin-right: var(--space-2); }
+.ms-1 { margin-left: var(--space-1); }
+.ms-2 { margin-left: var(--space-2); }

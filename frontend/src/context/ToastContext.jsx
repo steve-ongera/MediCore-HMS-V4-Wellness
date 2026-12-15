@@ -82,43 +82,51 @@ export function ToastProvider({ children }) {
 
   useEffect(() => {
     listeners.add(setState);
+    // Sync in case a toast was added between the first render and this effect
+    setState(toasts);
     return () => listeners.delete(setState);
   }, []);
 
   return (
     <>
       {children}
-      <div className="toast-stack" role="region" aria-live="polite" aria-label="Notifications">
-        {state.map((t) => {
-          // Whatever the caller passed as title/description becomes the
-          // message body; the tone label ("Info", "Success", ...) is
-          // rendered separately in front of it via CSS/markup below.
-          const message = [t.title, t.description].filter(Boolean).join(" ");
 
-          return (
-            <div key={t.id} className={`toast tone-${t.type} ${t.leaving ? "toast--leaving" : ""}`} role="status">
-              <span className="toast__icon-wrap">
-                <i className={`bi ${ICONS[t.type] || ICONS.info} toast__icon`} aria-hidden="true" />
-              </span>
-              <div className="toast__body">
-                <span className="toast__title">{LABELS[t.type] || LABELS.info}</span>
-                {message && <span className="toast__desc">{message}</span>}
+      {/* Only mount the stack while there is at least one toast. Rendering it
+          permanently left an empty, styled bar floating at the top of every
+          page (including the login screen). */}
+      {state.length > 0 && (
+        <div className="toast-stack" role="region" aria-live="polite" aria-label="Notifications">
+          {state.map((t) => {
+            // Whatever the caller passed as title/description becomes the
+            // message body; the tone label ("Info", "Success", ...) is
+            // rendered separately in front of it via CSS/markup below.
+            const message = [t.title, t.description].filter(Boolean).join(" ");
+
+            return (
+              <div key={t.id} className={`toast tone-${t.type} ${t.leaving ? "toast--leaving" : ""}`} role="status">
+                <span className="toast__icon-wrap">
+                  <i className={`bi ${ICONS[t.type] || ICONS.info} toast__icon`} aria-hidden="true" />
+                </span>
+                <div className="toast__body">
+                  <span className="toast__title">{LABELS[t.type] || LABELS.info}</span>
+                  {message && <span className="toast__desc">{message}</span>}
+                </div>
+                <button
+                  type="button"
+                  className="toast__close"
+                  aria-label="Dismiss notification"
+                  onClick={() => removeToast(t.id)}
+                >
+                  <i className="bi bi-x-lg" aria-hidden="true" />
+                </button>
+                {t.duration !== 0 && !t.leaving && (
+                  <span className="toast__progress" style={{ animationDuration: `${t.duration}ms` }} />
+                )}
               </div>
-              <button
-                type="button"
-                className="toast__close"
-                aria-label="Dismiss notification"
-                onClick={() => removeToast(t.id)}
-              >
-                <i className="bi bi-x-lg" aria-hidden="true" />
-              </button>
-              {t.duration !== 0 && !t.leaving && (
-                <span className="toast__progress" style={{ animationDuration: `${t.duration}ms` }} />
-              )}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
