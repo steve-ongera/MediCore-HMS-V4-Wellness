@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import Modal from "../../components/Modal.jsx";
 import {
   getICD10CodesPaginated, createICD10Code, updateICD10Code, deleteICD10Code,
 } from "../../services/api";
 
 const PAGE_SIZE = 20;
+const FORM_ID = "icd10-form";
 
 export default function ICD10Management() {
   const [codes, setCodes] = useState([]);
@@ -49,6 +51,12 @@ export default function ICD10Management() {
     setEditingId(item.id);
     setForm({ code: item.code, description: item.description });
     setShowForm(true);
+  };
+
+  const closeForm = () => {
+    if (submitting) return;
+    setShowForm(false);
+    setEditingId(null);
   };
 
   const handleChange = (field) => (e) => setForm((p) => ({ ...p, [field]: e.target.value }));
@@ -177,8 +185,8 @@ export default function ICD10Management() {
               </div>
               <h3 className="empty-state__title">No ICD-10 codes found</h3>
               <p className="empty-state__desc">
-                {search 
-                  ? "No codes match your search criteria." 
+                {search
+                  ? "No codes match your search criteria."
                   : "Add your first ICD-10 code using the button above."}
               </p>
             </div>
@@ -243,76 +251,70 @@ export default function ICD10Management() {
         )}
       </div>
 
-      {/* Add/Edit Modal */}
-      {showForm && (
-        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) { setShowForm(false); setEditingId(null); } }}>
-          <div className="modal modal-lg">
-            <div className="modal-header">
-              <div>
-                <h5 className="modal-title">{editingId ? "Edit ICD-10 Code" : "Add ICD-10 Code"}</h5>
-                <p className="modal-desc">
-                  {editingId ? "Update the diagnosis code and description." : "Enter a new ICD-10 diagnosis code."}
-                </p>
-              </div>
-              <button type="button" className="modal-close" onClick={() => { setShowForm(false); setEditingId(null); }} aria-label="Close">
-                <i className="bi bi-x-lg"></i>
-              </button>
-            </div>
-            <div className="modal-body">
-              <form onSubmit={handleSubmit}>
-                <div className="field">
-                  <label className="field-label">Code <span className="required">*</span></label>
-                  <input
-                    type="text"
-                    className="input"
-                    placeholder="e.g. A00.0"
-                    value={form.code}
-                    onChange={handleChange("code")}
-                    required
-                  />
-                  <div className="text-2xs text-tertiary" style={{ marginTop: "var(--space-1)" }}>
-                    Enter the ICD-10 code in the correct format (e.g. A00.0, B20, Z00.00)
-                  </div>
-                </div>
-                <div className="field">
-                  <label className="field-label">Description <span className="required">*</span></label>
-                  <textarea
-                    className="textarea"
-                    placeholder="Full description of the diagnosis"
-                    value={form.description}
-                    onChange={handleChange("description")}
-                    required
-                    rows={3}
-                  />
-                </div>
-                <div className="form-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => { setShowForm(false); setEditingId(null); }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={submitting}
-                  >
-                    {submitting ? (
-                      <>
-                        <span className="spinner spinner-sm" style={{ display: "inline-block", width: "16px", height: "16px", marginRight: "var(--space-2)" }}></span>
-                        Saving...
-                      </>
-                    ) : (
-                      editingId ? "Save Changes" : "Add Code"
-                    )}
-                  </button>
-                </div>
-              </form>
+      {/* Add/Edit Modal (shared Modal component) */}
+      <Modal
+        show={showForm}
+        onClose={closeForm}
+        title={editingId ? "Edit ICD-10 Code" : "Add ICD-10 Code"}
+        description={editingId ? "Update the diagnosis code and description." : "Enter a new ICD-10 diagnosis code."}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={closeForm}
+              disabled={submitting}
+            >
+              Cancel
+            </button>
+            {/* Lives in the Modal footer, outside the <form>, so it is tied to it via the `form` attribute */}
+            <button
+              type="submit"
+              form={FORM_ID}
+              className="btn btn-primary"
+              disabled={submitting}
+            >
+              {submitting ? (
+                <>
+                  <span className="spinner spinner-sm" style={{ display: "inline-block", width: "16px", height: "16px", marginRight: "var(--space-2)" }}></span>
+                  Saving...
+                </>
+              ) : (
+                editingId ? "Save Changes" : "Add Code"
+              )}
+            </button>
+          </>
+        }
+      >
+        <form id={FORM_ID} onSubmit={handleSubmit}>
+          <div className="field">
+            <label className="field-label">Code <span className="required">*</span></label>
+            <input
+              type="text"
+              className="input"
+              placeholder="e.g. A00.0"
+              value={form.code}
+              onChange={handleChange("code")}
+              required
+              autoFocus
+            />
+            <div className="text-2xs text-tertiary" style={{ marginTop: "var(--space-1)" }}>
+              Enter the ICD-10 code in the correct format (e.g. A00.0, B20, Z00.00)
             </div>
           </div>
-        </div>
-      )}
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label className="field-label">Description <span className="required">*</span></label>
+            <textarea
+              className="textarea"
+              placeholder="Full description of the diagnosis"
+              value={form.description}
+              onChange={handleChange("description")}
+              required
+              rows={3}
+            />
+          </div>
+        </form>
+      </Modal>
     </>
   );
 }

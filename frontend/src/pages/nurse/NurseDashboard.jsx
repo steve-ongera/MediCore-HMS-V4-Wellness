@@ -388,7 +388,7 @@ export default function NurseDashboard() {
             }}
           >
             <div className="text-sm">
-              <i className="bi bi-clock-history me-1"></i>
+              <i className="bi bi-clock-history" style={{ marginRight: 5 }}></i>
               <strong>Loaded from the last visit</strong>
               {prefill.visit_number ? ` (${prefill.visit_number}` : " ("}
               {prefill.recorded_at ? `, ${formatDateTime(prefill.recorded_at)})` : ")"}.
