@@ -4,6 +4,11 @@ import { useState, useRef, useEffect } from "react";
 const BASE_Z = 1000;      // normal modal
 const NESTED_Z = 1100;    // modal opened on top of another modal
 
+// Below this viewport width the modal is effectively full-screen, so dragging is disabled.
+const DRAG_MIN_VIEWPORT = 641;
+// How much of the modal must stay visible inside the viewport while dragging.
+const DRAG_VISIBLE_MARGIN = 48;
+
 export default function Modal({
   show,
   onClose,
@@ -12,17 +17,29 @@ export default function Modal({
   children,
   footer,
   size = "",
-  nested = false,          // NEW: render as a stacked modal
-  zIndex,                  // NEW: optional explicit override
+  nested = false,          // render as a stacked modal
+  zIndex,                  // optional explicit override
+  draggable = true,        // drag the modal by its header
 }) {
   const [isResizing, setIsResizing] = useState(false);
   const [modalWidth, setModalWidth] = useState(null);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+
   const modalRef = useRef(null);
   const startX = useRef(0);
   const startWidth = useRef(0);
 
+  // Drag bookkeeping (refs so pointermove always sees fresh values)
+  const dragStart = useRef({ px: 0, py: 0, x: 0, y: 0 });
+  const dragBounds = useRef({ minX: 0, maxX: 0, minY: 0, maxY: 0 });
+
   useEffect(() => {
-    if (!show) setModalWidth(null);
+    if (!show) {
+      setModalWidth(null);
+      setPos({ x: 0, y: 0 });
+      setIsDragging(false);
+    }
   }, [show]);
 
   const handleResizeMove = (e) => {
@@ -67,6 +84,61 @@ export default function Modal({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [show, onClose]);
+
+  // ---------- Dragging ----------
+
+  const canDrag = draggable && typeof window !== "undefined" && window.innerWidth >= DRAG_MIN_VIEWPORT;
+
+  const handleDragStart = (e) => {
+    if (!canDrag) return;
+    // Only the primary mouse button / touch / pen
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    // Don't start a drag from the header buttons (resize / close)
+    if (e.target.closest("button")) return;
+
+    const el = modalRef.current;
+    if (!el) return;
+
+    const rect = el.getBoundingClientRect();
+    // Untransformed position of the modal = current rect minus current offset
+    const baseLeft = rect.left - pos.x;
+    const baseTop = rect.top - pos.y;
+
+    dragBounds.current = {
+      minX: DRAG_VISIBLE_MARGIN - rect.width - baseLeft,
+      maxX: window.innerWidth - DRAG_VISIBLE_MARGIN - baseLeft,
+      minY: -baseTop,                                           // header never above the screen
+      maxY: window.innerHeight - DRAG_VISIBLE_MARGIN - baseTop, // keep header reachable at the bottom
+    };
+    dragStart.current = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y };
+
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    document.body.style.userSelect = "none";
+    setIsDragging(true);
+  };
+
+  const handleDragMove = (e) => {
+    if (!isDragging) return;
+    const { px, py, x, y } = dragStart.current;
+    const { minX, maxX, minY, maxY } = dragBounds.current;
+    const nextX = Math.min(maxX, Math.max(minX, x + (e.clientX - px)));
+    const nextY = Math.min(maxY, Math.max(minY, y + (e.clientY - py)));
+    setPos({ x: nextX, y: nextY });
+  };
+
+  const handleDragEnd = (e) => {
+    if (!isDragging) return;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    document.body.style.userSelect = "";
+    setIsDragging(false);
+  };
+
+  // Safety: never leave the page unselectable if the modal unmounts mid-drag
+  useEffect(() => {
+    return () => {
+      document.body.style.userSelect = "";
+    };
+  }, []);
 
   if (!show) return null;
 
@@ -122,6 +194,9 @@ export default function Modal({
       boxSizing: "border-box",
       width: modalWidth ? undefined : "auto",
       transition: isResizing ? "none" : "width 0.2s ease",
+      // Drag offset (only applied once the modal has actually been moved)
+      transform: pos.x || pos.y ? `translate(${pos.x}px, ${pos.y}px)` : undefined,
+      willChange: isDragging ? "transform" : undefined,
     },
     header: {
       display: "flex",
@@ -186,6 +261,14 @@ export default function Modal({
   };
   const sizeStyle = sizeStyles[getSizeClass()] || {};
 
+  const dragClasses = [
+    "modal-draggable",
+    canDrag ? "is-draggable" : "",
+    isDragging ? "is-dragging" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
       style={styles.overlay}
@@ -198,12 +281,24 @@ export default function Modal({
     >
       <div
         ref={modalRef}
+        className={dragClasses}
         style={{ ...styles.modal, ...sizeStyle, ...modalStyle }}
         role="dialog"
         aria-modal="true"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div style={styles.header}>
+        <div
+          className="modal-drag-handle"
+          style={styles.header}
+          onPointerDown={handleDragStart}
+          onPointerMove={handleDragMove}
+          onPointerUp={handleDragEnd}
+          onPointerCancel={handleDragEnd}
+          onDoubleClick={(e) => {
+            // Double-click the header (not its buttons) to snap back to center
+            if (!e.target.closest("button")) setPos({ x: 0, y: 0 });
+          }}
+        >
           <div style={styles.headerLeft}>
             <h5 style={styles.title}>{title}</h5>
             {description && <p style={styles.description}>{description}</p>}
