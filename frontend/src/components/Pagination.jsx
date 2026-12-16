@@ -10,31 +10,24 @@ export default function Pagination({ page, count, pageSize = 20, onPageChange })
   const goToPage = (p) => onPageChange(Math.min(Math.max(1, p), totalPages));
 
   return (
-    <div
-      className="pagination"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        padding: "var(--space-4)",
-        borderTop: "1px solid var(--border-color, #e5e7eb)",
-      }}
-    >
-      <span className="pagination__summary" style={{ fontSize: "0.875rem", color: "var(--text-muted, #6b7280)" }}>
+    <div className="pagination-bar">
+      <span className="pagination-bar__summary">
         Showing {startIdx + 1}–{endIdx} of {count}
       </span>
-      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+      <div className="pagination-bar__controls">
         <button
+          type="button"
           className="btn btn-secondary btn-sm"
           onClick={() => goToPage(currentPage - 1)}
           disabled={currentPage === 1}
         >
           <i className="bi bi-chevron-left"></i> Prev
         </button>
-        <span style={{ fontSize: "0.875rem" }}>
+        <span className="pagination-bar__page">
           Page {currentPage} of {totalPages}
         </span>
         <button
+          type="button"
           className="btn btn-secondary btn-sm"
           onClick={() => goToPage(currentPage + 1)}
           disabled={currentPage === totalPages}

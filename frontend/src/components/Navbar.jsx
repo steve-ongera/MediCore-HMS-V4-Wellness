@@ -75,9 +75,8 @@ export default function Navbar({ onToggleSidebar }) {
 
   const { isFullscreen, wantsFullscreen, enter, toggle } = useFullscreen();
 
-  // The Fullscreen API does not exist on iPhone and is pointless on phones.
+  // Shown wherever the browser supports it (iPhone Safari does not).
   const canFullscreen =
-    !isMobile &&
     typeof document !== "undefined" &&
     (document.fullscreenEnabled || document.webkitFullscreenEnabled);
 
@@ -145,7 +144,7 @@ export default function Navbar({ onToggleSidebar }) {
     <>
       {/* Shown after a refresh if the user was in fullscreen before —
           browsers won't let us re-enter fullscreen without a click/tap */}
-      {canFullscreen && wantsFullscreen && !isFullscreen && (
+      {canFullscreen && !isMobile && wantsFullscreen && !isFullscreen && (
         <div className="fullscreen-resume-banner" onClick={enter} role="button" tabIndex={0}>
           <i className="bi bi-arrows-fullscreen  me-1" aria-hidden="true" />
           {isTouch ? "Tap to resume fullscreen" : "Click to resume fullscreen"}

@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import "./styles/main.css";
 import "./styles/mobile.css";   // phone + tablet layout (must come after main.css)
 import "./styles/device.css";   // device-aware rules (must come after mobile.css)
+import "./styles/compact-override.css";
 
 import App from "./App.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";

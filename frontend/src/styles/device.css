@@ -435,3 +435,153 @@ html.is-lite .loading-overlay {
     overscroll-behavior: none;
   }
 }
+
+
+/* ==========================================================================
+   11. COMPACT MOBILE & TABLET CONTROLS
+   Paste at the VERY END of device.css (the last stylesheet imported), so
+   these rules beat the hard-coded 44px / 46px values in mobile.css.
+
+   Desktop is not touched: everything is inside max-width / max-height
+   queries, except the --tap-target token below.
+
+   Tune from the tokens:
+     --tap-target   40px   navbar buttons, tabs, sidebar links, modal close
+     --m-btn-h      36px   phone button          (was 44)
+     --m-btn-h-sm   30px   phone .btn-sm         (was 38)
+     --m-btn-h-lg   42px   phone .btn-lg         (was 50)
+     --m-input-h    38px   phone input / select  (was 46)
+     --m-input-fs   14px   phone input text      (iOS stays 16px, see note)
+   ========================================================================== */
+
+:root {
+  --tap-target: 40px;          /* was 44px, used all over mobile.css */
+  --m-btn-h: 36px;
+  --m-btn-h-sm: 30px;
+  --m-btn-h-lg: 42px;
+  --m-input-h: 38px;
+  --m-input-fs: 14px;
+}
+
+/* ---------- Tablet (<= 960px) ---------- */
+@media (max-width: 960px) {
+  .btn-sm { min-height: 28px; }
+
+  .pagination__btn {
+    min-width: 30px;
+    height: 30px;
+  }
+
+  .sidebar__group-header { min-height: 34px; }
+
+  .sidebar__close {
+    width: 36px;
+    height: 36px;
+    font-size: 16px;
+  }
+}
+
+/* ---------- Phone (<= 640px) ---------- */
+@media (max-width: 640px) {
+
+  /* Buttons */
+  .btn {
+    height: var(--m-btn-h);
+    padding: 0 var(--space-3);
+  }
+
+  .btn-sm {
+    height: var(--m-btn-h-sm);
+    padding: 0 var(--space-2);
+  }
+
+  .btn-lg { height: var(--m-btn-h-lg); }
+
+  .btn-icon { width: var(--m-btn-h); }
+  .btn-icon.btn-sm { width: var(--m-btn-h-sm); }
+
+  .btn-icon-only {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* Page-header action buttons (more specific rule in mobile.css) */
+  .page-header__actions .btn {
+    height: 32px;
+    padding: 0 var(--space-3);
+  }
+
+  /* Inputs, selects, search, filters.
+     iOS keeps 16px via `html.is-ios .input` in device.css (higher
+     specificity), which stops Safari zooming into the field on focus.
+     Android and desktop browsers don't zoom, so they use the smaller size. */
+  .input,
+  .select,
+  .search-bar__input {
+    height: var(--m-input-h);
+    font-size: var(--m-input-fs);
+  }
+
+  .textarea {
+    height: auto;
+    min-height: 80px;
+    font-size: var(--m-input-fs);
+  }
+
+  .field { margin-bottom: var(--space-3); }
+  .field-label { font-size: var(--fs-xs); }
+
+  .table-toolbar .select,
+  .table-toolbar .input { height: var(--m-input-h); }
+
+  .form-actions { gap: var(--space-2); }
+
+  /* Checkboxes, radios, switches */
+  .checkbox,
+  .radio {
+    width: 18px;
+    height: 18px;
+    min-width: 18px;
+    min-height: 18px;
+  }
+
+  .checkbox-row,
+  .radio-row {
+    min-height: 34px;
+    gap: var(--space-2);
+  }
+
+  .switch { width: 40px; height: 22px; }
+  .switch-track::before { width: 16px; height: 16px; }
+  .switch input:checked + .switch-track::before { transform: translateX(18px); }
+
+  /* Pagination, tabs, dropdowns, badges, modal close */
+  .pagination__btn {
+    min-width: 30px;
+    height: 30px;
+    padding: 0 var(--space-2);
+  }
+
+  .tabs__item { padding: var(--space-2) var(--space-3); }
+
+  .dropdown-item { min-height: 38px; }
+
+  .badge {
+    height: 20px;
+    padding: 0 8px;
+  }
+
+  .modal-close {
+    width: 34px;
+    height: 34px;
+  }
+
+  .modal-footer { gap: var(--space-2); }
+
+  .faq-item__trigger { padding: var(--space-2) var(--space-4); }
+}
+
+/* ---------- Phone in landscape (short screens) ---------- */
+@media (max-height: 480px) and (orientation: landscape) {
+  .sidebar__link { min-height: 34px; }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { toast } from "../../context/ToastContext";
 import jsPDF from "jspdf";
@@ -62,46 +62,80 @@ const PDF_BORDER = [166, 166, 166];
 const PDF_BLACK = [0, 0, 0];
 
 // ---------------------------------------------------------------------------
-// LAYOUT — fixed-height page frame. Only the table / content areas scroll.
-// If the page is slightly too tall or short for your app shell, tweak
-// --cd-offset (the combined height of your top bar + page padding).
+// LAYOUT — same responsive layout as the Consultation form:
+//   desktop: 4/8 column grid (patient sidebar + tabbed content)
+//   tablet / phone (<= 992px): single column, the page scrolls naturally
+// Tabs scroll sideways with a soft fade where more tabs are hidden.
 // ---------------------------------------------------------------------------
 const LAYOUT_CSS = `
-.cd-page {
-  --cd-offset: 96px;
-  display: flex;
-  flex-direction: column;
-  height: calc(100vh - var(--cd-offset));
-  height: calc(100dvh - var(--cd-offset));
-  min-height: 0;
-  overflow: hidden;
-}
-.cd-page > .page-header { flex-shrink: 0; }
-.cd-page .page-header__actions { flex-wrap: wrap; }
-
-.cd-layout {
-  flex: 1;
-  min-height: 0;
+.ed-layout {
   display: grid;
-  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
-  gap: var(--space-4, 16px);
-  overflow: hidden;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-6, 1.5rem);
+  align-items: start;
 }
-.cd-sidebar {
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
+.ed-side { grid-column: span 4; display: flex; flex-direction: column; gap: var(--space-4, 1rem); min-width: 0; }
+.ed-main { grid-column: span 8; min-width: 0; }
+
+.ed-tabs {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: var(--space-4, 1rem);
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  padding: 0 var(--space-3, 0.75rem);
 }
-.cd-sidebar > .card { flex-shrink: 0; }
+.ed-tabs::-webkit-scrollbar { display: none; }
 
-/* Patient detail rows */
-.cd-allergies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.cd-info-wrap { word-break: break-word; }
+/* Soft fade where more tabs are hidden */
+.ed-tabs.fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent 100%);
+          mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent 100%);
+}
+.ed-tabs.fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 44px);
+          mask-image: linear-gradient(to right, transparent 0, #000 44px);
+}
+.ed-tabs.fade-left.fade-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 44px, #000 calc(100% - 44px), transparent 100%);
+          mask-image: linear-gradient(to right, transparent 0, #000 44px, #000 calc(100% - 44px), transparent 100%);
+}
 
-/* Billing card rows */
+.ed-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 14px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--text-muted, #6b7280);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.ed-tab:hover { color: var(--text, #111827); }
+.ed-tab.is-active {
+  color: var(--primary, #2563eb);
+  border-bottom-color: var(--primary, #2563eb);
+  font-weight: 600;
+}
+.ed-tab__count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-muted, #f3f4f6);
+  font-size: 0.7rem;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* Detail rows (sidebar) */
 .ed-row {
   display: flex;
   justify-content: space-between;
@@ -112,17 +146,30 @@ const LAYOUT_CSS = `
   font-size: 0.875rem;
 }
 .ed-row:last-child { border-bottom: none; }
-.ed-row__label { color: var(--text-muted, #6b7280); }
-.ed-row__value { font-weight: 600; text-align: right; }
+.ed-row__label { color: var(--text-muted, #6b7280); flex-shrink: 0; }
+.ed-row__value { font-weight: 600; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+
+/* Billing rows */
 .ed-scroll { max-height: 360px; overflow-y: auto; }
+.ed-scroll.table-scroll { max-height: min(60vh, 520px); overflow: auto; }
 .ed-bill { padding: 10px 0; border-bottom: 1px solid var(--border, #e5e7eb); font-size: 0.8125rem; }
 .ed-bill:last-child { border-bottom: none; }
 .ed-bill__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .ed-bill__sub { color: var(--text-muted, #6b7280); font-size: 0.75rem; margin-top: 2px; }
-.cd-main { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 
-.cd-edit-banner {
-  flex-shrink: 0;
+/* Clinical notes shown in read-only mode keep their bullet line breaks */
+.ed-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ed-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 0.5rem);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3, 0.75rem);
+}
+
+.ed-edit-banner {
   margin-bottom: var(--space-3, 12px);
   padding: 10px 14px;
   border-radius: var(--radius-md, 8px);
@@ -131,58 +178,7 @@ const LAYOUT_CSS = `
   font-size: 0.8125rem;
 }
 
-/* Tab bar: one line, scrolls sideways, edges fade where more tabs are hidden */
-.cd-tabs {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  white-space: nowrap;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  -webkit-overflow-scrolling: touch;
-  scroll-behavior: smooth;
-}
-.cd-tabs::-webkit-scrollbar { display: none; }
-.cd-tabs > .tabs__item { flex: 0 0 auto; white-space: nowrap; }
-.cd-tabs.fade-right {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
-  mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
-}
-.cd-tabs.fade-left {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 48px);
-  mask-image: linear-gradient(to right, transparent, #000 48px);
-}
-.cd-tabs.fade-left.fade-right {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
-}
-
-.cd-card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.cd-card > .card-header { flex-shrink: 0; }
-.cd-body { flex: 1; min-height: 0; overflow: auto; }
-.cd-body--table { overflow: hidden; }
-.cd-body--table .table-scroll { height: 100%; overflow: auto; }
-.cd-body--table .data-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--surface, var(--bg-elevated, #fff));
-}
-
-.cd-orders {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3, 12px);
-  overflow: hidden;
-}
-.cd-orders > .card { min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.cd-orders > .card > .card-header { flex-shrink: 0; }
-
-.cd-chip-btn {
+.ed-chip-btn {
   border: none;
   background: none;
   padding: 0 4px;
@@ -190,24 +186,185 @@ const LAYOUT_CSS = `
   color: inherit;
   opacity: 0.7;
 }
-.cd-chip-btn:hover { opacity: 1; }
+.ed-chip-btn:hover { opacity: 1; }
+
+@media (max-width: 992px) {
+  .ed-side, .ed-main { grid-column: span 12; }
+}
+
+@media (max-width: 640px) {
+  .ed-layout { gap: var(--space-4, 1rem); }
+  .ed-tab { padding: 10px 12px; font-size: 0.8125rem; }
+  .ed-row { font-size: 0.8125rem; }
+  .ed-scroll.table-scroll { max-height: none; }
+}
 `;
 
-const EDITABLE_FIELDS = [
-  ["chief_complaint", "Chief Complaint", 2],
-  ["history_of_present_illness", "History of Present Illness", 3],
-  ["physical_examination", "Physical Examination", 3],
-  ["treatment_plan", "Treatment Plan", 3],
-  ["clinical_notes", "Clinical Notes", 2],
+// Clinical note fields. `bullet` fields behave like a bullet list in edit mode.
+const NOTE_FIELDS = [
+  { key: "chief_complaint", label: "Chief Complaint", rows: 2, placeholder: "Patient's main reason for visit..." },
+  {
+    key: "history_of_present_illness",
+    label: "History of Present Illness",
+    rows: 3,
+    placeholder: "Detailed history of the current condition...",
+  },
+  {
+    key: "physical_examination",
+    label: "Physical Examination",
+    rows: 4,
+    bullet: true,
+    placeholder: "Physical exam findings, one point per bullet...",
+  },
+  {
+    key: "treatment_plan",
+    label: "Treatment Plan",
+    rows: 4,
+    bullet: true,
+    placeholder: "Treatment plan and recommendations, one point per bullet...",
+  },
+  { key: "clinical_notes", label: "Clinical Notes", rows: 2, placeholder: "Additional clinical notes..." },
 ];
 
 const fieldsFrom = (cons) =>
-  EDITABLE_FIELDS.reduce((acc, [key]) => {
+  NOTE_FIELDS.reduce((acc, { key }) => {
     acc[key] = cons?.[key] || "";
     return acc;
   }, {});
 
 const humanize = (value) => (value ? value.replace(/_/g, " ") : "—");
+
+// ---------------------------------------------------------------------------
+// BulletTextarea
+// A textarea that works like a bullet list:
+//   • starts with "• " when you click into an empty field
+//   • Enter adds a new "• " line (Enter on an empty bullet ends the list)
+//   • Backspace on an empty bullet removes it
+//   • pasting several lines turns each line into a bullet
+// The value stays plain text ("• item\n• item"), so saving keeps working
+// with no backend changes.
+// ---------------------------------------------------------------------------
+const BULLET_CHAR = "•";
+const BULLET = `${BULLET_CHAR} `;
+
+function BulletTextarea({ id, name, value, onChange, rows = 3, placeholder }) {
+  const ref = useRef(null);
+  const pendingCaret = useRef(null);
+
+  // Put the caret where we want it after React re-renders the new value
+  useLayoutEffect(() => {
+    if (pendingCaret.current !== null && ref.current) {
+      const pos = pendingCaret.current;
+      pendingCaret.current = null;
+      ref.current.setSelectionRange(pos, pos);
+    }
+  });
+
+  const emit = (nextValue, caret) => {
+    pendingCaret.current = caret;
+    onChange({ target: { name, value: nextValue } });
+  };
+
+  const handleFocus = () => {
+    if (!value || !value.trim()) emit(BULLET, BULLET.length);
+  };
+
+  // Tidy up on leaving the field: drop empty bullet lines; empty field -> ""
+  const handleBlur = () => {
+    const cleaned = (value || "")
+      .split("\n")
+      .filter((line) => line.trim() !== BULLET_CHAR)
+      .join("\n")
+      .replace(/\s+$/, "");
+    if (cleaned !== value) {
+      pendingCaret.current = null;
+      onChange({ target: { name, value: cleaned } });
+    }
+  };
+
+  const handleChange = (e) => {
+    const next = e.target.value;
+    const caret = e.target.selectionStart;
+    const type = e.nativeEvent?.inputType;
+
+    // Enter pressed: the browser has just inserted "\n" before the caret
+    if (type === "insertLineBreak" || type === "insertParagraph") {
+      const before = next.slice(0, caret);
+      const after = next.slice(caret);
+      const prevLineStart = before.slice(0, -1).lastIndexOf("\n") + 1;
+      const prevLine = before.slice(prevLineStart, -1);
+
+      if (prevLine.trim() === BULLET_CHAR) {
+        // Enter on an empty bullet -> end the list (remove that bullet line)
+        emit(before.slice(0, prevLineStart) + after, prevLineStart);
+      } else {
+        emit(before + BULLET + after, caret + BULLET.length);
+      }
+      return;
+    }
+
+    // Backspace removed the space after a lone bullet -> remove the bullet line
+    if (type === "deleteContentBackward") {
+      const lineStart = next.lastIndexOf("\n", caret - 1) + 1;
+      const lineEndIdx = next.indexOf("\n", caret);
+      const lineEnd = lineEndIdx === -1 ? next.length : lineEndIdx;
+
+      if (next.slice(lineStart, lineEnd) === BULLET_CHAR) {
+        const cutFrom = lineStart > 0 ? lineStart - 1 : 0;
+        let out = next.slice(0, cutFrom) + next.slice(lineEnd);
+        if (lineStart === 0 && out.startsWith("\n")) out = out.slice(1);
+        emit(out, cutFrom);
+        return;
+      }
+    }
+
+    onChange(e);
+  };
+
+  // Pasting several lines onto an empty/bullet-only line -> one bullet per line
+  const handlePaste = (e) => {
+    const text = e.clipboardData?.getData("text") || "";
+    if (!text.includes("\n")) return; // single line: let the browser handle it
+
+    const el = e.target;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const prefix = before.slice(lineStart).trim();
+
+    if (prefix !== "" && prefix !== BULLET_CHAR) return; // mid-sentence: normal paste
+
+    const lines = text
+      .replace(/\r/g, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => BULLET + l.replace(/^[-*\u2022]\s*/, ""));
+
+    if (lines.length === 0) return;
+    e.preventDefault();
+    const inserted = lines.join("\n");
+    emit(before.slice(0, lineStart) + inserted + after, lineStart + inserted.length);
+  };
+
+  return (
+    <textarea
+      ref={ref}
+      id={id}
+      name={name}
+      className="textarea"
+      rows={rows}
+      placeholder={placeholder}
+      value={value}
+      onChange={handleChange}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+      onPaste={handlePaste}
+    />
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Patient detail helpers (used by the sidebar card and the PDF)
@@ -383,9 +540,12 @@ export default function ConsultationDetail() {
   const updateTabFade = () => {
     const el = tabsRef.current;
     if (!el) return;
-    setTabFade({
-      left: el.scrollLeft > 4,
-      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+    setTabFade((prev) => {
+      const next = {
+        left: el.scrollLeft > 4,
+        right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      };
+      return prev.left === next.left && prev.right === next.right ? prev : next;
     });
   };
 
@@ -394,6 +554,15 @@ export default function ConsultationDetail() {
     window.addEventListener("resize", updateTabFade);
     return () => window.removeEventListener("resize", updateTabFade);
   }, [loading, consultation]);
+
+  // Slide the active tab to the middle of the strip when it changes
+  useEffect(() => {
+    const strip = tabsRef.current;
+    const active = strip?.querySelector(".ed-tab.is-active");
+    if (!strip || !active) return;
+    const left = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+  }, [activeTab, loading]);
 
   useEffect(() => {
     loadConsultation();
@@ -1210,12 +1379,19 @@ export default function ConsultationDetail() {
   if (loading) return <LoadingSpinner />;
   if (!consultation) return null;
 
+  // ---- Tabs (with live counts, like the Consultation form) ----
+  const diagnosesCount = consultation.diagnoses?.length || 0;
+  const prescriptionsCount = consultation.prescriptions?.length || 0;
+  const proceduresCount = consultation.procedures?.length || 0;
+  const labCount = consultation.lab_orders?.length || 0;
+  const radCount = consultation.radiology_orders?.length || 0;
+
   const tabs = [
-    { id: "clinical", label: "Clinical Notes", icon: "bi-file-text" },
-    { id: "diagnoses", label: "Diagnoses", icon: "bi-clipboard-check" },
-    { id: "prescriptions", label: "Prescriptions", icon: "bi-capsule" },
-    { id: "procedures", label: "Procedures", icon: "bi-heart-pulse" },
-    { id: "orders", label: "Orders", icon: "bi-list-ul" },
+    { id: "clinical", label: "Clinical Notes", icon: "bi-file-text", count: 0 },
+    { id: "diagnoses", label: "Diagnoses", icon: "bi-clipboard-check", count: diagnosesCount },
+    { id: "prescriptions", label: "Prescriptions", icon: "bi-capsule", count: prescriptionsCount },
+    { id: "procedures", label: "Procedures", icon: "bi-heart-pulse", count: proceduresCount },
+    { id: "orders", label: "Lab & Radiology", icon: "bi-list-ul", count: labCount + radCount },
   ];
 
   // ---- Billing figures (same maths as the Consultation page) ----
@@ -1227,6 +1403,12 @@ export default function ConsultationDetail() {
   // here, so it is never counted twice (once as an invoice, once as pending).
   const pendingRx = getUnbilledRx(consultation.prescriptions, billing, visitId);
   const pendingRxTotal = pendingRx.reduce((sum, rx) => sum + Number(rx.total_amount || 0), 0);
+
+  // Total of everything prescribed (billed or not)
+  const prescribedTotal = (consultation.prescriptions || []).reduce(
+    (sum, rx) => sum + Number(rx.total_amount || 0),
+    0
+  );
 
   // Respects the All / This visit toggle
   const shownBills =
@@ -1251,22 +1433,22 @@ export default function ConsultationDetail() {
     patient?.guardian_phone
   );
 
-  const AddButton = ({ onClick, children }) => (
+  const renderAddButton = (onClick, label) => (
     <button type="button" className="btn btn-primary btn-sm" onClick={onClick} disabled={busy}>
-      <i className="bi bi-plus-lg me-1"></i> {children}
+      <i className="bi bi-plus-lg me-1"></i> {label}
     </button>
   );
 
   return (
-    <div className="cd-page">
+    <>
       <style>{LAYOUT_CSS}</style>
 
       <div className="page-header">
         <div>
           <div className="page-eyebrow">Doctor</div>
-          <h1 className="page-title">{consultation.patient_name}</h1>
+          <h1 className="page-title">Consultation Details</h1>
           <p className="page-subtitle">
-            Consultation on {formatDate(consultation.started_at)}
+            {consultation.patient_name} · {formatDate(consultation.started_at)}
             {patient && (
               <>
                 {" · "}
@@ -1278,6 +1460,9 @@ export default function ConsultationDetail() {
         </div>
         <div className="page-header__actions">
           <StatusBadge status={consultation.status} />
+          {consultation.is_follow_up && (
+            <span className="badge badge-success">Follow-up visit — no consultation fee</span>
+          )}
           <button
             type="button"
             className="btn btn-secondary"
@@ -1289,16 +1474,14 @@ export default function ConsultationDetail() {
               <span className="spinner-border spinner-border-sm" />
             ) : (
               <>
-                <i className="bi bi-file-earmark-pdf  me-1"></i>
-                Download PDF
+                <i className="bi bi-file-earmark-pdf me-1"></i> PDF
               </>
             )}
           </button>
           {!isEditing ? (
             <>
               <button type="button" className="btn btn-primary" onClick={() => setEditMode(true)}>
-                <i className="bi bi-pencil  me-1"></i>
-                Edit
+                <i className="bi bi-pencil me-1"></i> Edit
               </button>
               <button
                 type="button"
@@ -1306,8 +1489,7 @@ export default function ConsultationDetail() {
                 onClick={() => setShowConfirm(true)}
                 disabled={deleting}
               >
-                <i className="bi bi-trash  me-1"></i>
-                Delete
+                <i className="bi bi-trash me-1"></i> Delete
               </button>
             </>
           ) : (
@@ -1320,130 +1502,162 @@ export default function ConsultationDetail() {
                   <span className="spinner-border spinner-border-sm" />
                 ) : (
                   <>
-                    <i className="bi bi-save  me-1"></i>
-                    Save Changes
+                    <i className="bi bi-save me-1"></i> Save Changes
                   </>
                 )}
               </button>
             </>
           )}
-          <Link to="/doctor/consultations" className="btn btn-secondary">
-            <i className="bi bi-arrow-left  me-1"></i>
-            Back to List
-          </Link>
+         
         </div>
       </div>
 
-      <div className="cd-layout">
-        {/* Sidebar */}
-        <div className="cd-sidebar">
+      <div className="ed-layout">
+        {/* ------------------------------------------------------------ */}
+        {/* Sidebar                                                       */}
+        {/* ------------------------------------------------------------ */}
+        <aside className="ed-side">
           <div className="card">
-            <div className="card-body text-center">
-              <span className="avatar avatar-xl mb-3" style={{ fontSize: "2.5rem" }}>
-                {initials(consultation.patient_name) || "?"}
-              </span>
-              <h5 className="mb-0">{consultation.patient_name}</h5>
-              <p className="text-muted text-sm">
-                {patient?.hospital_number ? patient.hospital_number : `@${consultation.visit || "No visit"}`}
-              </p>
-              <div className="flex justify-content-center gap-2" style={{ flexWrap: "wrap" }}>
-                <StatusBadge status={consultation.status} />
-              </div>
-              <hr />
-              <div className="text-start">
-                {/* ---- Patient details ---- */}
-                <div className="info-item">
-                  <div className="info-item__label">Age / Gender</div>
-                  <div className="info-item__value">{patient ? ageGenderText(patient) : "—"}</div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Phone</div>
-                  <div className="info-item__value">
-                    {patient?.phone ? <a href={`tel:${patient.phone}`}>{patient.phone}</a> : "—"}
+            <div className="card-body">
+              <div className="patient-header">
+                <div className="avatar avatar-lg">{initials(consultation.patient_name) || "?"}</div>
+                <div className="patient-header__meta">
+                  <div className="patient-header__name">{consultation.patient_name}</div>
+                  <div className="patient-header__sub">
+                    <span className="patient-header__id">
+                      <i className="bi bi-hash me-1"></i> {patient?.hospital_number || "—"}
+                    </span>
                   </div>
                 </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">National ID</div>
-                  <div className="info-item__value">{patient?.national_id || "—"}</div>
+              </div>
+
+              <div style={{ marginTop: "var(--space-3)" }}>
+                <div className="ed-row">
+                  <span className="ed-row__label">Status</span>
+                  <span className="ed-row__value">
+                    <StatusBadge status={consultation.status} />
+                  </span>
                 </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Address</div>
-                  <div className="info-item__value cd-info-wrap">{patient?.address || "—"}</div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Age</span>
+                  <span className="ed-row__value">
+                    {patient?.age !== null && patient?.age !== undefined && patient?.age !== ""
+                      ? `${patient.age} yrs`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Gender</span>
+                  <span className="ed-row__value">{genderLabel(patient?.gender) || "—"}</span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Phone</span>
+                  <span className="ed-row__value">
+                    {patient?.phone ? <a href={`tel:${patient.phone}`}>{patient.phone}</a> : "—"}
+                  </span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">National ID</span>
+                  <span className="ed-row__value">{patient?.national_id || "—"}</span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Address</span>
+                  <span className="ed-row__value">{patient?.address || "—"}</span>
                 </div>
                 {sidebarNextOfKin && (
-                  <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                    <div className="info-item__label">Next of Kin</div>
-                    <div className="info-item__value cd-info-wrap">{sidebarNextOfKin}</div>
+                  <div className="ed-row">
+                    <span className="ed-row__label">Next of Kin</span>
+                    <span className="ed-row__value">{sidebarNextOfKin}</span>
                   </div>
                 )}
                 {sidebarGuardian && (
-                  <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                    <div className="info-item__label">Guardian</div>
-                    <div className="info-item__value cd-info-wrap">{sidebarGuardian}</div>
+                  <div className="ed-row">
+                    <span className="ed-row__label">Guardian</span>
+                    <span className="ed-row__value">{sidebarGuardian}</span>
                   </div>
                 )}
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Allergies</div>
-                  <div className="info-item__value">
-                    {patient?.allergies?.length ? (
-                      <div className="cd-allergies">
-                        {patient.allergies.map((a) => (
-                          <span
-                            key={a.id}
-                            className="badge badge-danger"
-                            title={a.reaction || ""}
-                          >
-                            {a.substance}
-                            {a.severity ? ` (${humanize(a.severity.toLowerCase())})` : ""}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-tertiary">None recorded</span>
-                    )}
-                  </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Doctor</span>
+                  <span className="ed-row__value">{consultation.doctor_name || "—"}</span>
                 </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Started</span>
+                  <span className="ed-row__value">
+                    {consultation.started_at ? formatDate(consultation.started_at) : "—"}
+                  </span>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row__label">Completed</span>
+                  <span className="ed-row__value">
+                    {consultation.completed_at ? formatDate(consultation.completed_at) : "—"}
+                  </span>
+                </div>
+                {consultation.is_follow_up && (
+                  <div className="ed-row">
+                    <span className="ed-row__label">Visit Type</span>
+                    <span className="ed-row__value">
+                      <span className="badge badge-success">
+                        <span className="badge-dot"></span>
+                        Follow-up
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
 
-                <hr />
+          {patient?.allergies?.length > 0 && (
+            <div className="card">
+              <div className="card-header">
+                <h5 className="card-title">
+                  <i className="bi bi-exclamation-triangle me-1"></i> Allergies
+                </h5>
+              </div>
+              <div className="card-body">
+                {patient.allergies.map((a) => (
+                  <div key={a.id} className="ed-row" title={a.reaction || ""}>
+                    <span className="ed-row__label">{a.substance}</span>
+                    <span className="ed-row__value">
+                      {a.severity ? <StatusBadge status={a.severity} /> : "—"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
-                {/* ---- Consultation details ---- */}
-                <div className="info-item">
-                  <div className="info-item__label">Doctor</div>
-                  <div className="info-item__value">{consultation.doctor_name || "—"}</div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Started</div>
-                  <div className="info-item__value">{consultation.started_at ? formatDate(consultation.started_at) : "—"}</div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Completed</div>
-                  <div className="info-item__value">{consultation.completed_at ? formatDate(consultation.completed_at) : "—"}</div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Visit Reference</div>
-                  <div className="info-item__value">{consultation.visit || "—"}</div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Diagnoses</div>
-                  <div className="info-item__value">
-                    <span className="badge badge-primary">{consultation.diagnoses?.length || 0}</span>
+          {consultation.vitals && (
+            <div className="card">
+              <div className="card-header">
+                <h5 className="card-title">
+                  <i className="bi bi-heart-pulse me-1"></i> Vitals
+                </h5>
+              </div>
+              <div className="card-body">
+                <div className="vitals-grid" style={{ gridTemplateColumns: "1fr 1fr", gap: "var(--space-2)" }}>
+                  <div className="vital-tile">
+                    <div className="vital-tile__value">{consultation.vitals.bmi || "—"}</div>
+                    <div className="vital-tile__label">BMI</div>
                   </div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Prescriptions</div>
-                  <div className="info-item__value">
-                    <span className="badge badge-primary">{consultation.prescriptions?.length || 0}</span>
+                  <div className="vital-tile">
+                    <div className="vital-tile__value">{consultation.vitals.temperature_c || "—"}°C</div>
+                    <div className="vital-tile__label">Temp</div>
                   </div>
-                </div>
-                <div className="info-item" style={{ marginTop: "var(--space-3)" }}>
-                  <div className="info-item__label">Procedures</div>
-                  <div className="info-item__value">
-                    <span className="badge badge-primary">{consultation.procedures?.length || 0}</span>
+                  <div className="vital-tile">
+                    <div className="vital-tile__value">{consultation.vitals.pulse_bpm || "—"}</div>
+                    <div className="vital-tile__label">Pulse</div>
+                  </div>
+                  <div className="vital-tile">
+                    <div className="vital-tile__value">
+                      {consultation.vitals.bp_systolic || "—"}/{consultation.vitals.bp_diastolic || "—"}
+                    </div>
+                    <div className="vital-tile__label">BP</div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Patient billing — every charge on the account, with paid status,
               plus medicines that are prescribed but not yet billed */}
@@ -1520,7 +1734,9 @@ export default function ConsultationDetail() {
                       <div className="ed-bill__sub">
                         {rx.dosage}
                         {rx.frequency ? ` · ${rx.frequency}` : ""}
-                        {` · Qty ${rx.quantity} × ${formatCurrency(rx.unit_price)}`}
+                        {rx.line_amount != null
+                          ? ` · Qty ${rx.quantity} · custom price`
+                          : ` · Qty ${rx.quantity} × ${formatCurrency(rx.unit_price)}`}
                       </div>
                     </div>
                   ))}
@@ -1557,17 +1773,19 @@ export default function ConsultationDetail() {
               {pendingRxTotal > 0 && (
                 <div className="text-xs text-muted" style={{ marginTop: "var(--space-2)" }}>
                   Medicines are billed by pharmacy when dispensed. Amounts shown are estimates
-                  (unit price × quantity).
+                  (unit price × quantity, or the custom amount if one was set).
                 </div>
               )}
             </div>
           </div>
-        </div>
+        </aside>
 
-        {/* Main Content */}
-        <div className="cd-main">
+        {/* ------------------------------------------------------------ */}
+        {/* Main                                                          */}
+        {/* ------------------------------------------------------------ */}
+        <section className="ed-main">
           {isEditing && (
-            <div className="cd-edit-banner">
+            <div className="ed-edit-banner">
               <i className="bi bi-info-circle me-1"></i>
               <strong>Editing the whole consultation.</strong> You can change the clinical notes and add, change or
               remove diagnoses, prescriptions, procedures and lab / radiology orders. Notes are saved when you click{" "}
@@ -1575,325 +1793,314 @@ export default function ConsultationDetail() {
             </div>
           )}
 
-          {/* Tabs */}
-          <div
-            ref={tabsRef}
-            onScroll={updateTabFade}
-            className={`tabs cd-tabs${tabFade.left ? " fade-left" : ""}${tabFade.right ? " fade-right" : ""}`}
-            style={{ marginBottom: "var(--space-3)" }}
-          >
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                className={`tabs__item ${activeTab === tab.id ? "is-active" : ""}`}
-                onClick={(e) => {
-                  setActiveTab(tab.id);
-                  e.currentTarget.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-                }}
-              >
-                <i className={`bi ${tab.icon}  me-1`}></i>
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <div className="card">
+            <div
+              ref={tabsRef}
+              onScroll={updateTabFade}
+              className={`ed-tabs${tabFade.left ? " fade-left" : ""}${tabFade.right ? " fade-right" : ""}`}
+              role="tablist"
+            >
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  className={`ed-tab ${activeTab === tab.id ? "is-active" : ""}`}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <i className={`bi ${tab.icon}`}></i>
+                  {tab.label}
+                  {tab.count > 0 && <span className="ed-tab__count">{tab.count}</span>}
+                </button>
+              ))}
+            </div>
 
-          {/* Clinical Notes Tab */}
-          {activeTab === "clinical" && (
-            <div className="card cd-card">
-              <div className="card-header">
-                <h5 className="card-title">Clinical Notes</h5>
-                {isEditing && (
-                  <span className="badge badge-warning">
-                    <span className="badge-dot"></span>
-                    Editing Mode
-                  </span>
-                )}
-              </div>
-              <div className="card-body cd-body">
-                {EDITABLE_FIELDS.map(([key, label, rows]) => (
-                  <div className="field" key={key}>
-                    <label className="field-label">{label}</label>
-                    {isEditing ? (
-                      <textarea
-                        name={key}
-                        className="textarea"
-                        rows={rows}
-                        value={form[key]}
-                        onChange={handleChange}
-                      />
-                    ) : (
-                      <p className="mb-0">
-                        {consultation[key] || <span className="text-tertiary">— none recorded —</span>}
-                      </p>
+            <div className="card-body">
+              {/* ---------------- Clinical Notes ---------------- */}
+              {activeTab === "clinical" && (
+                <>
+                  <div className="ed-section-head">
+                    <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
+                      Clinical Notes
+                    </h6>
+                    {isEditing && (
+                      <span className="badge badge-warning">
+                        <span className="badge-dot"></span>
+                        Editing Mode
+                      </span>
                     )}
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
 
-          {/* Diagnoses Tab */}
-          {activeTab === "diagnoses" && (
-            <div className="card cd-card">
-              <div className="card-header">
-                <h5 className="card-title">Diagnoses</h5>
-                <div className="flex items-center gap-2">
-                  <span className="badge badge-primary">{consultation.diagnoses?.length || 0}</span>
-                  {isEditing && <AddButton onClick={() => setShowDxModal(true)}>Add Diagnosis</AddButton>}
-                </div>
-              </div>
-              <div className="card-body cd-body">
-                {consultation.diagnoses?.length ? (
-                  <div className="flex flex-wrap gap-2">
-                    {consultation.diagnoses.map((d) => (
-                      <div key={d.id} className={`diagnosis-chip ${d.is_primary ? "is-primary" : ""}`}>
-                        <span className="diagnosis-chip__code">{d.code}</span>
-                        <span>{d.description}</span>
-                        {d.is_primary && <span className="badge badge-primary">Primary</span>}
-                        {isEditing && (
+                  {NOTE_FIELDS.map((field, idx) => {
+                    const isLast = idx === NOTE_FIELDS.length - 1;
+                    return (
+                      <div className={`field${isLast ? " mb-0" : ""}`} key={field.key}>
+                        <label className="field-label" htmlFor={`detail_${field.key}`}>
+                          {field.label}
+                        </label>
+                        {isEditing ? (
                           <>
-                            {!d.is_primary && (
-                              <button
-                                type="button"
-                                className="cd-chip-btn"
-                                title="Make primary diagnosis"
-                                onClick={() => handleSetPrimary(d)}
-                                disabled={busy}
-                              >
-                                <i className="bi bi-star"></i>
-                              </button>
+                            {field.bullet ? (
+                              <BulletTextarea
+                                id={`detail_${field.key}`}
+                                name={field.key}
+                                rows={field.rows}
+                                placeholder={field.placeholder}
+                                value={form[field.key] || ""}
+                                onChange={handleChange}
+                              />
+                            ) : (
+                              <textarea
+                                id={`detail_${field.key}`}
+                                name={field.key}
+                                className="textarea"
+                                rows={field.rows}
+                                placeholder={field.placeholder}
+                                value={form[field.key] || ""}
+                                onChange={handleChange}
+                              />
                             )}
-                            <button
-                              type="button"
-                              className="cd-chip-btn"
-                              title="Remove diagnosis"
-                              onClick={() => handleRemoveDiagnosis(d)}
-                              disabled={busy}
-                            >
-                              <i className="bi bi-x-lg"></i>
-                            </button>
+                            {field.bullet && <span className="field-hint">Press Enter for a new bullet point.</span>}
                           </>
+                        ) : (
+                          <p className="ed-note">
+                            {consultation[field.key] || <span className="text-tertiary">— none recorded —</span>}
+                          </p>
                         )}
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="empty-state">
-                    <div className="empty-state__icon">
-                      <i className="bi bi-clipboard-check"></i>
-                    </div>
-                    <h3 className="empty-state__title">No diagnoses recorded</h3>
-                    <p className="empty-state__desc">
-                      {isEditing ? "Use Add Diagnosis to record one." : "Diagnoses will appear here once added."}
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+                    );
+                  })}
+                </>
+              )}
 
-          {/* Prescriptions Tab */}
-          {activeTab === "prescriptions" && (
-            <div className="card cd-card">
-              <div className="card-header">
-                <h5 className="card-title">Prescriptions</h5>
-                <div className="flex items-center gap-2">
-                  <span className="badge badge-primary">{consultation.prescriptions?.length || 0}</span>
-                  {isEditing && (
-                    <AddButton onClick={() => setRxModal({ open: true, prescription: null })}>Prescribe</AddButton>
+              {/* ---------------- Diagnoses ---------------- */}
+              {activeTab === "diagnoses" && (
+                <>
+                  <div className="ed-section-head">
+                    <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
+                      Diagnoses
+                    </h6>
+                    {isEditing && renderAddButton(() => setShowDxModal(true), "Add Diagnosis")}
+                  </div>
+
+                  {diagnosesCount === 0 ? (
+                    <div className="empty-state">
+                      <div className="empty-state__icon">
+                        <i className="bi bi-clipboard2-pulse" style={{ fontSize: "1.5rem" }}></i>
+                      </div>
+                      <h3 className="empty-state__title">No diagnoses recorded</h3>
+                      <p className="empty-state__desc">
+                        {isEditing ? "Use Add Diagnosis to record one." : "Diagnoses will appear here once added."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {consultation.diagnoses.map((d) => (
+                        <div key={d.id} className={`diagnosis-chip ${d.is_primary ? "is-primary" : ""}`}>
+                          <span className="diagnosis-chip__code">{d.code}</span>
+                          <span>{d.description}</span>
+                          {d.is_primary && <span className="badge badge-primary">Primary</span>}
+                          {isEditing && (
+                            <>
+                              {!d.is_primary && (
+                                <button
+                                  type="button"
+                                  className="ed-chip-btn"
+                                  title="Make primary diagnosis"
+                                  onClick={() => handleSetPrimary(d)}
+                                  disabled={busy}
+                                >
+                                  <i className="bi bi-star"></i>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ed-chip-btn"
+                                title="Remove diagnosis"
+                                onClick={() => handleRemoveDiagnosis(d)}
+                                disabled={busy}
+                              >
+                                <i className="bi bi-x-lg"></i>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </div>
-              </div>
-              <div className="card-body p-0 cd-body cd-body--table">
-                {consultation.prescriptions?.length ? (
-                  <div className="table-scroll">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Medicine</th>
-                          <th>Dosage</th>
-                          <th>Frequency</th>
-                          <th>Duration</th>
-                          <th>Qty</th>
-                          <th>Status</th>
-                          {isEditing && <th className="cell-actions"></th>}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {consultation.prescriptions.map((rx) => (
-                          <tr key={rx.id}>
-                            <td className="cell-primary">{rx.medicine_name}</td>
-                            <td>{rx.dosage}</td>
-                            <td>{rx.frequency || "—"}</td>
-                            <td>{rx.duration || "—"}</td>
-                            <td className="cell-numeric">{rx.quantity}</td>
-                            <td>
-                              <StatusBadge status={rx.is_dispensed ? "DISPENSED" : "PENDING"} />
+                </>
+              )}
+
+              {/* ---------------- Prescriptions ---------------- */}
+              {activeTab === "prescriptions" && (
+                <>
+                  <div className="ed-section-head">
+                    <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
+                      Prescriptions
+                    </h6>
+                    {isEditing &&
+                      renderAddButton(() => setRxModal({ open: true, prescription: null }), "Prescribe")}
+                  </div>
+
+                  {prescriptionsCount === 0 ? (
+                    <div className="empty-state">
+                      <div className="empty-state__icon">
+                        <i className="bi bi-capsule" style={{ fontSize: "1.5rem" }}></i>
+                      </div>
+                      <h3 className="empty-state__title">No prescriptions</h3>
+                      <p className="empty-state__desc">
+                        {isEditing ? "Use Prescribe to add one." : "Prescriptions will appear here once added."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="table-scroll ed-scroll">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Medicine</th>
+                            <th>Dosage</th>
+                            <th>Frequency</th>
+                            <th>Duration</th>
+                            <th>Qty</th>
+                            <th>Unit Price</th>
+                            <th>Amount</th>
+                            <th>Status</th>
+                            {isEditing && <th className="cell-actions"></th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {consultation.prescriptions.map((rx) => (
+                            <tr key={rx.id}>
+                              <td className="cell-primary">{rx.medicine_name}</td>
+                              <td>{rx.dosage}</td>
+                              <td>{rx.frequency || "—"}</td>
+                              <td>{rx.duration || "—"}</td>
+                              <td className="cell-numeric">{rx.quantity}</td>
+                              <td>{formatCurrency(rx.unit_price)}</td>
+                              <td>
+                                <strong>{formatCurrency(rx.total_amount)}</strong>
+                                {rx.line_amount != null && (
+                                  <span className="badge badge-warning" style={{ marginLeft: 6 }}>
+                                    Custom
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                <StatusBadge status={rx.is_dispensed ? "DISPENSED" : "PENDING"} />
+                              </td>
+                              {isEditing && (
+                                <td className="cell-actions">
+                                  <div className="flex gap-1 justify-end">
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => setRxModal({ open: true, prescription: rx })}
+                                      disabled={rx.is_locked || busy}
+                                      title={
+                                        rx.is_locked
+                                          ? "Pharmacy has already processed this prescription"
+                                          : "Edit prescription"
+                                      }
+                                    >
+                                      <i className="bi bi-pencil"></i>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger btn-sm"
+                                      onClick={() => handleDeletePrescription(rx)}
+                                      disabled={rx.is_locked || busy}
+                                      title={
+                                        rx.is_locked
+                                          ? "Pharmacy has already processed this prescription"
+                                          : "Delete prescription"
+                                      }
+                                    >
+                                      <i className="bi bi-trash"></i>
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: "right" }}>
+                              <strong>Total prescribed</strong>
                             </td>
-                            {isEditing && (
-                              <td className="cell-actions">
-                                <div className="flex gap-1 justify-end">
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-sm"
-                                    onClick={() => setRxModal({ open: true, prescription: rx })}
-                                    disabled={rx.is_locked || busy}
-                                    title={
-                                      rx.is_locked
-                                        ? "Pharmacy has already processed this prescription"
-                                        : "Edit prescription"
-                                    }
-                                  >
-                                    <i className="bi bi-pencil"></i>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-danger btn-sm"
-                                    onClick={() => handleDeletePrescription(rx)}
-                                    disabled={rx.is_locked || busy}
-                                    title={
-                                      rx.is_locked
-                                        ? "Pharmacy has already processed this prescription"
-                                        : "Delete prescription"
-                                    }
-                                  >
-                                    <i className="bi bi-trash"></i>
-                                  </button>
-                                </div>
-                              </td>
-                            )}
+                            <td colSpan={isEditing ? 3 : 2}>
+                              <strong>{formatCurrency(prescribedTotal)}</strong>
+                            </td>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="empty-state">
-                    <div className="empty-state__icon">
-                      <i className="bi bi-capsule"></i>
+                        </tfoot>
+                      </table>
                     </div>
-                    <h3 className="empty-state__title">No prescriptions</h3>
-                    <p className="empty-state__desc">
-                      {isEditing ? "Use Prescribe to add one." : "Prescriptions will appear here once added."}
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+                  )}
+                </>
+              )}
 
-          {/* Procedures Tab */}
-          {activeTab === "procedures" && (
-            <div className="card cd-card">
-              <div className="card-header">
-                <h5 className="card-title">Procedures Performed</h5>
-                <div className="flex items-center gap-2">
-                  <span className="badge badge-primary">{consultation.procedures?.length || 0}</span>
-                  {isEditing && <AddButton onClick={() => openProcModal()}>Add Procedure</AddButton>}
-                </div>
-              </div>
-              <div className="card-body p-0 cd-body cd-body--table">
-                {consultation.procedures?.length ? (
-                  <div className="table-scroll">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Description</th>
-                          <th>Amount</th>
-                          <th>Performed By</th>
-                          <th>Time</th>
-                          {isEditing && <th className="cell-actions"></th>}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {consultation.procedures.map((p) => (
-                          <tr key={p.id}>
-                            <td className="cell-primary">{p.description}</td>
-                            <td>KES {p.amount}</td>
-                            <td>{p.performed_by_name || "—"}</td>
-                            <td>{p.performed_at ? formatDateTime(p.performed_at) : "—"}</td>
-                            {isEditing && (
-                              <td className="cell-actions">
-                                <div className="flex gap-1 justify-end">
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-sm"
-                                    onClick={() => openProcModal(p)}
-                                    disabled={busy}
-                                    title="Edit procedure"
-                                  >
-                                    <i className="bi bi-pencil"></i>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-danger btn-sm"
-                                    onClick={() => handleDeleteProcedure(p)}
-                                    disabled={busy}
-                                    title="Delete procedure"
-                                  >
-                                    <i className="bi bi-trash"></i>
-                                  </button>
-                                </div>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+              {/* ---------------- Procedures ---------------- */}
+              {activeTab === "procedures" && (
+                <>
+                  <div className="ed-section-head">
+                    <h6 className="text-sm font-semibold" style={{ margin: 0 }}>
+                      Procedures Performed
+                    </h6>
+                    {isEditing && renderAddButton(() => openProcModal(), "Add Procedure")}
                   </div>
-                ) : (
-                  <div className="empty-state">
-                    <div className="empty-state__icon">
-                      <i className="bi bi-heart-pulse"></i>
+
+                  {proceduresCount === 0 ? (
+                    <div className="empty-state">
+                      <div className="empty-state__icon">
+                        <i className="bi bi-heart-pulse" style={{ fontSize: "1.5rem" }}></i>
+                      </div>
+                      <h3 className="empty-state__title">No procedures recorded</h3>
+                      <p className="empty-state__desc">
+                        Procedures performed during this consultation will appear here.
+                      </p>
                     </div>
-                    <h3 className="empty-state__title">No procedures recorded</h3>
-                    <p className="empty-state__desc">Procedures performed during this consultation will appear here.</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Orders Tab */}
-          {activeTab === "orders" && (
-            <div className="cd-orders">
-              <div className="card">
-                <div className="card-header">
-                  <h6 className="mb-0">Lab Orders</h6>
-                  <div className="flex items-center gap-2">
-                    <span className="badge badge-primary">{consultation.lab_orders?.length || 0}</span>
-                    {isEditing && <AddButton onClick={() => setShowLabModal(true)}>Order Lab</AddButton>}
-                  </div>
-                </div>
-                <div className="card-body p-0 cd-body cd-body--table">
-                  {consultation.lab_orders?.length ? (
-                    <div className="table-scroll">
+                  ) : (
+                    <div className="table-scroll ed-scroll">
                       <table className="data-table">
                         <thead>
                           <tr>
-                            <th>Test</th>
-                            <th>Status</th>
+                            <th>Description</th>
+                            <th>Amount</th>
+                            <th>Performed By</th>
+                            <th>Time</th>
                             {isEditing && <th className="cell-actions"></th>}
                           </tr>
                         </thead>
                         <tbody>
-                          {consultation.lab_orders.map((o) => (
-                            <tr key={o.id}>
-                              <td className="cell-primary">{o.test_name}</td>
-                              <td>
-                                <StatusBadge status={o.status} />
-                              </td>
+                          {consultation.procedures.map((p) => (
+                            <tr key={p.id}>
+                              <td className="cell-primary">{p.description}</td>
+                              <td>KES {p.amount}</td>
+                              <td>{p.performed_by_name || "—"}</td>
+                              <td>{p.performed_at ? formatDateTime(p.performed_at) : "—"}</td>
                               {isEditing && (
                                 <td className="cell-actions">
-                                  <button
-                                    type="button"
-                                    className="btn btn-danger btn-sm"
-                                    onClick={() => handleDeleteLab(o)}
-                                    disabled={busy || !!o.result}
-                                    title={o.result ? "Already resulted — cannot be removed" : "Remove lab order"}
-                                  >
-                                    <i className="bi bi-trash"></i>
-                                  </button>
+                                  <div className="flex gap-1 justify-end">
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => openProcModal(p)}
+                                      disabled={busy}
+                                      title="Edit procedure"
+                                    >
+                                      <i className="bi bi-pencil"></i>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger btn-sm"
+                                      onClick={() => handleDeleteProcedure(p)}
+                                      disabled={busy}
+                                      title="Delete procedure"
+                                    >
+                                      <i className="bi bi-trash"></i>
+                                    </button>
+                                  </div>
                                 </td>
                               )}
                             </tr>
@@ -1901,76 +2108,129 @@ export default function ConsultationDetail() {
                         </tbody>
                       </table>
                     </div>
-                  ) : (
-                    <div className="empty-state" style={{ padding: "var(--space-4)" }}>
-                      <div className="empty-state__icon">
-                        <i className="bi bi-list-ul"></i>
-                      </div>
-                      <h3 className="empty-state__title">No lab orders</h3>
-                      <p className="empty-state__desc">Lab orders will appear here once added.</p>
-                    </div>
                   )}
-                </div>
-              </div>
+                </>
+              )}
 
-              <div className="card">
-                <div className="card-header">
-                  <h6 className="mb-0">Radiology Orders</h6>
-                  <div className="flex items-center gap-2">
-                    <span className="badge badge-primary">{consultation.radiology_orders?.length || 0}</span>
-                    {isEditing && <AddButton onClick={() => setShowRadModal(true)}>Order Radiology</AddButton>}
+              {/* ---------------- Lab & Radiology ---------------- */}
+              {activeTab === "orders" && (
+                <div className="grid-2">
+                  <div className="card" style={{ marginBottom: 0 }}>
+                    <div className="card-header">
+                      <h6 className="mb-0">Lab Orders</h6>
+                      {isEditing && renderAddButton(() => setShowLabModal(true), "Order Lab")}
+                    </div>
+                    <div className="card-body p-0">
+                      {labCount === 0 ? (
+                        <div className="empty-state" style={{ padding: "var(--space-4)" }}>
+                          <div className="empty-state__icon">
+                            <i className="bi bi-list-ul"></i>
+                          </div>
+                          <h3 className="empty-state__title">No lab orders</h3>
+                          <p className="empty-state__desc">Lab orders will appear here once added.</p>
+                        </div>
+                      ) : (
+                        <div className="table-scroll ed-scroll">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Test</th>
+                                <th>Amount</th>
+                                <th>Status</th>
+                                {isEditing && <th className="cell-actions"></th>}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {consultation.lab_orders.map((o) => (
+                                <tr key={o.id}>
+                                  <td className="cell-primary">{o.test_name}</td>
+                                  <td>{formatCurrency(o.amount)}</td>
+                                  <td>
+                                    <StatusBadge status={o.status} />
+                                  </td>
+                                  {isEditing && (
+                                    <td className="cell-actions">
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger btn-sm"
+                                        onClick={() => handleDeleteLab(o)}
+                                        disabled={busy || !!o.result}
+                                        title={o.result ? "Already resulted — cannot be removed" : "Remove lab order"}
+                                      >
+                                        <i className="bi bi-trash"></i>
+                                      </button>
+                                    </td>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="card" style={{ marginBottom: 0 }}>
+                    <div className="card-header">
+                      <h6 className="mb-0">Radiology Orders</h6>
+                      {isEditing && renderAddButton(() => setShowRadModal(true), "Order Radiology")}
+                    </div>
+                    <div className="card-body p-0">
+                      {radCount === 0 ? (
+                        <div className="empty-state" style={{ padding: "var(--space-4)" }}>
+                          <div className="empty-state__icon">
+                            <i className="bi bi-list-ul"></i>
+                          </div>
+                          <h3 className="empty-state__title">No radiology orders</h3>
+                          <p className="empty-state__desc">Radiology orders will appear here once added.</p>
+                        </div>
+                      ) : (
+                        <div className="table-scroll ed-scroll">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Test</th>
+                                <th>Amount</th>
+                                <th>Status</th>
+                                {isEditing && <th className="cell-actions"></th>}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {consultation.radiology_orders.map((o) => (
+                                <tr key={o.id}>
+                                  <td className="cell-primary">{o.test_name}</td>
+                                  <td>{formatCurrency(o.amount)}</td>
+                                  <td>
+                                    <StatusBadge status={o.status} />
+                                  </td>
+                                  {isEditing && (
+                                    <td className="cell-actions">
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger btn-sm"
+                                        onClick={() => handleDeleteRadiology(o)}
+                                        disabled={busy || !!o.result}
+                                        title={
+                                          o.result ? "Already reported — cannot be removed" : "Remove radiology order"
+                                        }
+                                      >
+                                        <i className="bi bi-trash"></i>
+                                      </button>
+                                    </td>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <div className="card-body p-0 cd-body cd-body--table">
-                  {consultation.radiology_orders?.length ? (
-                    <div className="table-scroll">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Test</th>
-                            <th>Status</th>
-                            {isEditing && <th className="cell-actions"></th>}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {consultation.radiology_orders.map((o) => (
-                            <tr key={o.id}>
-                              <td className="cell-primary">{o.test_name}</td>
-                              <td>
-                                <StatusBadge status={o.status} />
-                              </td>
-                              {isEditing && (
-                                <td className="cell-actions">
-                                  <button
-                                    type="button"
-                                    className="btn btn-danger btn-sm"
-                                    onClick={() => handleDeleteRadiology(o)}
-                                    disabled={busy || !!o.result}
-                                    title={o.result ? "Already reported — cannot be removed" : "Remove radiology order"}
-                                  >
-                                    <i className="bi bi-trash"></i>
-                                  </button>
-                                </td>
-                              )}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="empty-state" style={{ padding: "var(--space-4)" }}>
-                      <div className="empty-state__icon">
-                        <i className="bi bi-list-ul"></i>
-                      </div>
-                      <h3 className="empty-state__title">No radiology orders</h3>
-                      <p className="empty-state__desc">Radiology orders will appear here once added.</p>
-                    </div>
-                  )}
-                </div>
-              </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        </section>
       </div>
 
       {/* ------------------------------------------------------------------ */}
@@ -2180,6 +2440,6 @@ export default function ConsultationDetail() {
         message={`Are you sure you want to delete the consultation record for ${consultation.patient_name}? This action cannot be undone.`}
         variant="danger"
       />
-    </div>
+    </>
   );
 }

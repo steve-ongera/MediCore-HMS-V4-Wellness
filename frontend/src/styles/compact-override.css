@@ -1,0 +1,369 @@
+/* ==========================================================================
+   COMPACT OVERRIDE LAYER  (compact-override.css)
+   Buttons, inputs, selects, search bars and filters.
+
+   IMPORT IT LAST, after every other stylesheet, in src/main.jsx:
+
+     import "./styles/main.css";
+     import "./styles/mobile.css";
+     import "./styles/device.css";
+     import "./styles/compact-override.css";
+
+   Sizes are fixed px (not rem) so they don't depend on the html 80% scale,
+   and use !important so they win over mobile.css and page-level <style>.
+
+   BUTTON size tokens (--btn-*) are separate from INPUT size tokens
+   (--ctl-*), so you can shrink one without the other.
+   ========================================================================== */
+
+:root {
+  /* Inputs, selects, search */
+  --ctl-h: 28px;
+
+  /* Buttons — desktop / tablet */
+  --btn-h: 28px;
+  --btn-h-sm: 24px;
+  --btn-h-lg: 32px;
+  --btn-icon: 26px;
+
+  --btn-px: 10px;       /* horizontal padding */
+  --btn-px-sm: 8px;
+  --btn-px-lg: 14px;
+  --btn-gap: 4px;       /* icon-to-label space */
+}
+
+/* Buttons — phones: very compact */
+@media (max-width: 640px) {
+  :root {
+    --ctl-h: 32px;      /* inputs unchanged from last version */
+
+    --btn-h: 26px;
+    --btn-h-sm: 22px;
+    --btn-h-lg: 30px;
+    --btn-icon: 24px;
+
+    --btn-px: 8px;
+    --btn-px-sm: 6px;
+    --btn-px-lg: 10px;
+    --btn-gap: 3px;
+  }
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  height: var(--btn-h) !important;
+  min-height: 0 !important;
+  padding: 0 var(--btn-px) !important;
+  gap: var(--btn-gap) !important;
+  line-height: 1;
+}
+
+.btn-sm {
+  height: var(--btn-h-sm) !important;
+  padding: 0 var(--btn-px-sm) !important;
+}
+
+.btn-lg {
+  height: var(--btn-h-lg) !important;
+  padding: 0 var(--btn-px-lg) !important;
+}
+
+/* The JSX adds `me-1` to icons inside buttons AND the button has a flex gap,
+   so the icon-to-label space was counted twice. The gap handles it now. */
+.btn > .me-1,
+.btn > .ms-1,
+.btn > i[class*="me-"],
+.btn > i[class*="ms-"] {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+.btn-icon {
+  width: var(--btn-h) !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+}
+
+.btn-icon.btn-sm { width: var(--btn-h-sm) !important; }
+
+.btn-icon-only {
+  width: var(--btn-icon) !important;
+  height: var(--btn-icon) !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+}
+
+.page-header__actions .btn {
+  height: var(--btn-h) !important;
+  padding: 0 var(--btn-px) !important;
+}
+
+.pagination__btn {
+  height: var(--btn-h-sm) !important;
+  min-height: 0 !important;
+  min-width: var(--btn-h-sm) !important;
+  padding: 0 var(--btn-px-sm) !important;
+}
+
+/* ---------- Inputs, selects, search ---------- */
+.input,
+.select,
+.search-bar__input {
+  height: var(--ctl-h) !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.input,
+.search-bar__input {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+.select {
+  padding-left: 10px;
+  padding-right: 26px;
+}
+
+.textarea {
+  height: auto !important;
+  min-height: 64px !important;
+  padding: 6px 10px;
+}
+
+.search-bar { min-width: 11rem; }
+
+.search-bar__input { padding-left: 28px; }
+
+.search-bar__icon {
+  left: 9px;
+  width: 13px;
+  height: 13px;
+}
+
+.search-bar__clear {
+  width: 20px;
+  height: 20px;
+}
+
+/* ---------- Form fields & filters ---------- */
+.field {
+  gap: 3px;
+  margin-bottom: 10px;
+}
+
+.field-row { gap: 10px; }
+
+.field-label { font-size: 11px; }
+
+/* Filter rows (Payments etc.): narrower columns, tighter padding */
+.pf-filters {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) !important;
+  gap: 8px !important;
+  padding: 10px 12px !important;
+}
+
+.pf-presets { padding: 8px 12px 0 !important; gap: 6px !important; }
+
+.table-toolbar {
+  padding: 8px 12px !important;
+  gap: 8px !important;
+}
+
+.table-toolbar__filters { gap: 6px; }
+
+.card-header .search-bar,
+.table-toolbar .search-bar { flex: 1 1 200px; }
+
+/* ---------- Phones ---------- */
+@media (max-width: 640px) {
+  /* iOS keeps 16px via `html.is-ios .input` in device.css so Safari doesn't
+     zoom into the field. Other browsers get 14px. */
+  .input,
+  .select,
+  .textarea,
+  .search-bar__input { font-size: 14px; }
+
+  .search-bar { min-width: 0; width: 100%; }
+
+  .table-toolbar__filters > * { flex: 1 1 110px; }
+
+  .field { margin-bottom: 8px; }
+
+  /* Smaller button text and icons on phones */
+  .btn {
+    font-size: 10.5px !important;
+    font-weight: 600;
+  }
+
+  .btn-sm { font-size: 10px !important; }
+  .btn-lg { font-size: 11px !important; }
+
+  .btn i,
+  .btn .bi {
+    font-size: 1em !important;
+    line-height: 1;
+  }
+
+  .btn-icon-only i,
+  .btn-icon-only .bi { font-size: 12px !important; }
+
+  .btn.is-loading::after {
+    width: 11px;
+    height: 11px;
+    margin: -5.5px 0 0 -5.5px;
+  }
+
+  .pagination__btn { font-size: 10px; }
+
+  /* Buttons keep their natural width instead of stretching across the
+     screen (mobile.css made them full-width / 50% each). */
+  .page-header__actions {
+    gap: 4px !important;
+    justify-content: flex-end !important;
+  }
+
+  .page-header__actions .btn,
+  .patient-header__actions .btn {
+    flex: 0 0 auto !important;
+    width: auto !important;
+  }
+
+  .patient-header__actions {
+    gap: 4px !important;
+  }
+
+  /* Modal footers and form action rows: one tidy row, right-aligned */
+  .form-actions,
+  .modal-footer {
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: 4px !important;
+  }
+
+  .form-actions.is-split { justify-content: space-between !important; }
+
+  .form-actions .btn,
+  .modal-footer .btn {
+    width: auto !important;
+    flex: 0 0 auto !important;
+  }
+
+  .form-actions {
+    padding-top: 8px !important;
+    margin-top: 8px !important;
+  }
+
+  .modal-footer {
+    padding: 8px 10px calc(8px + var(--safe-bottom, 0px)) !important;
+  }
+}
+/* ==========================================================================
+   PAGE HEADERS: title on the left, buttons beside it at every width.
+   Long text ends in "..." and the button section slides sideways.
+   ========================================================================== */
+
+.page-header:has(> div:last-child:not(:first-child)) {
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Text side: keeps at least 40% of the row */
+.page-header:has(> div:last-child:not(:first-child)) > :first-child {
+  flex: 1 1 0;
+  min-width: 40%;
+}
+
+.page-header:has(> div:last-child:not(:first-child)) > :first-child,
+.page-header:has(> div:last-child:not(:first-child)) > :first-child > * {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  text-align: left !important;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Button side: one line, slides when it doesn't fit */
+.page-header > div:last-child:not(:first-child) {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto !important;
+  width: auto !important;
+  min-width: 0;
+  flex-wrap: nowrap !important;
+  justify-content: flex-start !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 3px 0;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.page-header > div:last-child:not(:first-child)::-webkit-scrollbar { display: none; }
+
+.page-header > div:last-child:not(:first-child) > * {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  white-space: nowrap;
+}
+
+/* Desktop: don't clip menus such as Export */
+@media (min-width: 993px) {
+  .page-header > div:last-child:not(:first-child) { overflow: visible; }
+}
+
+/* Small screens: smaller title, and menus float above the sliding row */
+@media (max-width: 992px) {
+  .page-header > div:last-child:not(:first-child) { gap: 4px !important; }
+
+  .page-header > div:last-child:not(:first-child) .dropdown-menu {
+    position: fixed;
+    top: auto;
+    left: auto;
+    right: 12px;
+    margin-top: 4px;
+    max-width: calc(100vw - 24px);
+  }
+}
+
+@media (max-width: 640px) {
+  .page-header:has(> div:last-child:not(:first-child)) .page-title { font-size: 1.25rem; }
+}
+
+/* ==========================================================================
+   PHONE SEARCH BOXES AND INPUTS: smaller text, cut with "..."
+   ========================================================================== */
+@media (max-width: 640px) {
+  .input::placeholder,
+  .search-bar__input::placeholder { font-size: 13px; }
+
+  .input,
+  .search-bar__input { text-overflow: ellipsis; }
+
+  /* iOS stays at 16px so Safari doesn't zoom into the field */
+  html:not(.is-ios) .input,
+  html:not(.is-ios) .select,
+  html:not(.is-ios) .search-bar__input { font-size: 13px !important; }
+}
+
+/* ==========================================================================
+   PHONE NAVBAR: show the full-screen button, hide the branch / location icon
+   ========================================================================== */
+html .navbar .navbar__right .navbar__fullscreen { display: grid; }
+
+@media (max-width: 640px) {
+  .navbar .navbar__branch-switcher,
+  .navbar .navbar__branch-badge { display: none !important; }
+}
