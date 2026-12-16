@@ -6,6 +6,7 @@ import SearchBar from "../../components/SearchBar";
 import Pagination from "../../components/Pagination";
 import StatusBadge from "../../components/StatusBadge";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import Modal from "../../components/Modal";
 import { formatDate, initials } from "../../utils/formatters";
 
 const ROLE_OPTIONS = [
@@ -37,6 +38,8 @@ const EMPTY_FORM = {
   department: "",
   password: "",
 };
+
+const STAFF_FORM_ID = "staff-form";
 
 const toArray = (data) => (Array.isArray(data) ? data : data?.results ?? []);
 
@@ -304,177 +307,183 @@ export default function Users() {
         </div>
       </div>
 
-      {showForm && (
-        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) closeForm(); }}>
-          <div className="modal modal-lg" role="dialog" aria-modal="true">
-            <form onSubmit={handleSubmit}>
-              <div className="modal-header">
-                <div>
-                  <h5 className="modal-title">{editingId ? "Edit Staff Member" : "Add Staff Member"}</h5>
-                  <p className="modal-desc">
-                    {editingId ? "Update staff member details" : "Create a new staff account"}
-                  </p>
-                </div>
-                <button type="button" className="modal-close" onClick={closeForm} aria-label="Close">
-                  <i className="bi bi-x-lg"></i>
-                </button>
-              </div>
+      {/* Staff Modal (shared Modal component) */}
+      <Modal
+        show={showForm}
+        onClose={closeForm}
+        title={editingId ? "Edit Staff Member" : "Add Staff Member"}
+        description={editingId ? "Update staff member details" : "Create a new staff account"}
+        size="lg"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeForm} disabled={saving}>
+              Cancel
+            </button>
+            {/* Submits the form below via the form attribute, so native `required` validation still runs */}
+            <button type="submit" form={STAFF_FORM_ID} className="btn btn-primary" disabled={saving}>
+              {saving ? (
+                <>
+                  <span
+                    className="spinner spinner-sm"
+                    style={{
+                      display: "inline-block",
+                      width: "16px",
+                      height: "16px",
+                      marginRight: "var(--space-2)",
+                    }}
+                  ></span>
+                  Saving...
+                </>
+              ) : (
+                editingId ? "Update Staff" : "Add Staff"
+              )}
+            </button>
+          </>
+        }
+      >
+        <form id={STAFF_FORM_ID} onSubmit={handleSubmit}>
+          {formError && (
+            <div
+              className="alert alert-danger"
+              style={{
+                padding: "var(--space-3) var(--space-4)",
+                background: "var(--danger-soft)",
+                color: "var(--danger-strong)",
+                borderRadius: "var(--radius-md)",
+                marginBottom: "var(--space-4)",
+                fontSize: "var(--fs-sm)",
+              }}
+            >
+              {formError}
+            </div>
+          )}
 
-              <div className="modal-body">
-                {formError && (
-                  <div className="alert alert-danger" style={{ 
-                    padding: 'var(--space-3) var(--space-4)', 
-                    background: 'var(--danger-soft)', 
-                    color: 'var(--danger-strong)',
-                    borderRadius: 'var(--radius-md)',
-                    marginBottom: 'var(--space-4)',
-                    fontSize: 'var(--fs-sm)'
-                  }}>
-                    {formError}
-                  </div>
-                )}
-
-                <div className="field-row">
-                  <div className="field">
-                    <label className="field-label">
-                      First Name <span className="required">*</span>
-                    </label>
-                    <input
-                      className="input"
-                      value={form.first_name}
-                      onChange={(e) => setForm({ ...form, first_name: e.target.value })}
-                      placeholder="John"
-                      required
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label">
-                      Last Name <span className="required">*</span>
-                    </label>
-                    <input
-                      className="input"
-                      value={form.last_name}
-                      onChange={(e) => setForm({ ...form, last_name: e.target.value })}
-                      placeholder="Doe"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label className="field-label">
-                    Username <span className="required">*</span>
-                  </label>
-                  <input
-                    className="input"
-                    value={form.username}
-                    onChange={(e) => setForm({ ...form, username: e.target.value })}
-                    placeholder="johndoe"
-                    disabled={!!editingId}
-                    required
-                  />
-                  {editingId && (
-                    <span className="field-hint">Username cannot be changed</span>
-                  )}
-                </div>
-
-                <div className="field">
-                  <label className="field-label">Email Address</label>
-                  <input
-                    type="email"
-                    className="input"
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    placeholder="john@hospital.com"
-                  />
-                </div>
-
-                <div className="field-row">
-                  <div className="field">
-                    <label className="field-label">
-                      Role <span className="required">*</span>
-                    </label>
-                    <select
-                      className="select"
-                      value={form.role}
-                      onChange={(e) => setForm({ ...form, role: e.target.value })}
-                      required
-                    >
-                      {ROLE_OPTIONS.map((r) => (
-                        <option key={r.value} value={r.value}>{r.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Department</label>
-                    <select
-                      className="select"
-                      value={form.department}
-                      onChange={(e) => setForm({ ...form, department: e.target.value })}
-                    >
-                      <option value="">None</option>
-                      {departments.map((d) => (
-                        <option key={d.id} value={d.id}>{d.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label className="field-label">Phone Number</label>
-                  <div className="input-group">
-                    <span className="input-addon">+254</span>
-                    <input
-                      className="input"
-                      value={form.phone}
-                      onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                      placeholder="712345678"
-                    />
-                  </div>
-                </div>
-
-                {!editingId && (
-                  <div className="field">
-                    <label className="field-label">
-                      Password <span className="required">*</span>
-                    </label>
-                    <input
-                      type="password"
-                      className="input"
-                      value={form.password}
-                      onChange={(e) => setForm({ ...form, password: e.target.value })}
-                      placeholder="Min 8 characters"
-                      required
-                    />
-                    <span className="field-hint">Must be at least 8 characters</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={closeForm}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? (
-                    <>
-                      <span className="spinner spinner-sm" style={{ 
-                        display: 'inline-block', 
-                        width: '16px', 
-                        height: '16px',
-                        marginRight: 'var(--space-2)' 
-                      }}></span>
-                      Saving...
-                    </>
-                  ) : (
-                    editingId ? 'Update Staff' : 'Add Staff'
-                  )}
-                </button>
-              </div>
-            </form>
+          <div className="field-row">
+            <div className="field">
+              <label className="field-label" htmlFor="staff_first_name">
+                First Name <span className="required">*</span>
+              </label>
+              <input
+                id="staff_first_name"
+                className="input"
+                value={form.first_name}
+                onChange={(e) => setForm({ ...form, first_name: e.target.value })}
+                placeholder="John"
+                required
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="staff_last_name">
+                Last Name <span className="required">*</span>
+              </label>
+              <input
+                id="staff_last_name"
+                className="input"
+                value={form.last_name}
+                onChange={(e) => setForm({ ...form, last_name: e.target.value })}
+                placeholder="Doe"
+                required
+              />
+            </div>
           </div>
-        </div>
-      )}
+
+          <div className="field">
+            <label className="field-label" htmlFor="staff_username">
+              Username <span className="required">*</span>
+            </label>
+            <input
+              id="staff_username"
+              className="input"
+              value={form.username}
+              onChange={(e) => setForm({ ...form, username: e.target.value })}
+              placeholder="johndoe"
+              disabled={!!editingId}
+              required
+            />
+            {editingId && (
+              <span className="field-hint">Username cannot be changed</span>
+            )}
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="staff_email">Email Address</label>
+            <input
+              id="staff_email"
+              type="email"
+              className="input"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="john@hospital.com"
+            />
+          </div>
+
+          <div className="field-row">
+            <div className="field">
+              <label className="field-label" htmlFor="staff_role">
+                Role <span className="required">*</span>
+              </label>
+              <select
+                id="staff_role"
+                className="select"
+                value={form.role}
+                onChange={(e) => setForm({ ...form, role: e.target.value })}
+                required
+              >
+                {ROLE_OPTIONS.map((r) => (
+                  <option key={r.value} value={r.value}>{r.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="staff_department">Department</label>
+              <select
+                id="staff_department"
+                className="select"
+                value={form.department}
+                onChange={(e) => setForm({ ...form, department: e.target.value })}
+              >
+                <option value="">None</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="staff_phone">Phone Number</label>
+            <div className="input-group">
+              <span className="input-addon">+254</span>
+              <input
+                id="staff_phone"
+                className="input"
+                value={form.phone}
+                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                placeholder="712345678"
+              />
+            </div>
+          </div>
+
+          {!editingId && (
+            <div className="field">
+              <label className="field-label" htmlFor="staff_password">
+                Password <span className="required">*</span>
+              </label>
+              <input
+                id="staff_password"
+                type="password"
+                className="input"
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                placeholder="Min 8 characters"
+                minLength={8}
+                required
+              />
+              <span className="field-hint">Must be at least 8 characters</span>
+            </div>
+          )}
+        </form>
+      </Modal>
 
       <ConfirmDialog
         show={!!pendingAction}
