@@ -5523,3 +5523,73 @@ fieldset legend {
 .me-2 { margin-right: var(--space-2); }
 .ms-1 { margin-left: var(--space-1); }
 .ms-2 { margin-left: var(--space-2); }
+
+
+/* ==========================================================================
+   35. DRAGGABLE MODAL
+   Append to the very end of main.css.
+   Used by src/components/Modal.jsx (header is the drag handle).
+   ========================================================================== */
+
+/* Header becomes the grab handle (desktop / tablet only; JS disables it on phones) */
+.modal-draggable.is-draggable .modal-drag-handle {
+  cursor: grab;
+  touch-action: none;          /* lets touch/pen drag instead of scrolling the page */
+  user-select: none;
+  -webkit-user-select: none;
+  position: relative;
+}
+
+/* Small grip indicator centred at the top edge of the header */
+.modal-draggable.is-draggable .modal-drag-handle::before {
+  content: "";
+  position: absolute;
+  top: 0.4375rem;
+  left: 50%;
+  width: 2.25rem;
+  height: 0.25rem;
+  transform: translateX(-50%);
+  border-radius: var(--radius-full);
+  background: var(--gray-200);
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.modal-draggable.is-draggable .modal-drag-handle:hover::before {
+  background: var(--gray-300);
+}
+
+/* While dragging */
+.modal-draggable.is-dragging {
+  box-shadow: var(--shadow-xl) !important;
+}
+
+.modal-draggable.is-dragging .modal-drag-handle {
+  cursor: grabbing;
+}
+
+.modal-draggable.is-dragging .modal-drag-handle::before {
+  background: var(--primary-400);
+}
+
+/* Header buttons keep their own cursors and stay clickable */
+.modal-draggable .modal-drag-handle button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* Don't let text inside the modal get selected mid-drag */
+.modal-draggable.is-dragging * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Phones: modal is near full-screen, so no grab affordance */
+@media (max-width: 640px) {
+  .modal-draggable .modal-drag-handle {
+    cursor: default;
+  }
+
+  .modal-draggable .modal-drag-handle::before {
+    display: none;
+  }
+}
