@@ -367,3 +367,36 @@ html .navbar .navbar__right .navbar__fullscreen { display: grid; }
   .navbar .navbar__branch-switcher,
   .navbar .navbar__branch-badge { display: none !important; }
 }
+
+/* ==========================================================================
+   PHONE MODAL HEADER: shorter, smaller text
+   !important is needed because Modal.jsx uses inline styles.
+   ========================================================================== */
+@media (max-width: 640px) {
+  .modal-drag-handle,
+  .modal-header {
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 8px 12px !important;
+  }
+
+  .modal-drag-handle h5,
+  .modal-title {
+    font-size: 13.5px !important;
+    line-height: 1.3 !important;
+  }
+
+  .modal-drag-handle p {
+    margin-top: 2px !important;
+    font-size: 11px !important;
+    line-height: 1.35;
+  }
+
+  .modal-drag-handle button {
+    padding: 4px !important;
+    font-size: 13px !important;
+  }
+
+  /* Resizing needs a mouse, so it is only clutter on a phone */
+  .modal-drag-handle button[aria-label="Resize modal"] { display: none !important; }
+}
