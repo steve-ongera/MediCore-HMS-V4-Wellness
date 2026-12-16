@@ -23,6 +23,59 @@ import { formatCurrency } from "../../utils/formatters";
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 350;
 
+/**
+ * Password input with a show/hide (eye) toggle.
+ * Visibility state is owned by the parent so it can be reset when modals open/close.
+ */
+function PasswordInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+  visible,
+  onToggle,
+  style,
+  autoComplete = "new-password",
+}) {
+  return (
+    <div style={{ position: "relative", ...style }}>
+      <input
+        id={id}
+        type={visible ? "text" : "password"}
+        className="input"
+        placeholder={placeholder}
+        value={value}
+        onChange={onChange}
+        autoComplete={autoComplete}
+        style={{ width: "100%", paddingRight: "40px" }}
+      />
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label={visible ? "Hide password" : "Show password"}
+        title={visible ? "Hide password" : "Show password"}
+        tabIndex={-1}
+        style={{
+          position: "absolute",
+          top: "50%",
+          right: "10px",
+          transform: "translateY(-50%)",
+          background: "none",
+          border: "none",
+          padding: 0,
+          cursor: "pointer",
+          color: "var(--text-tertiary, #6b7280)",
+          display: "flex",
+          alignItems: "center",
+          lineHeight: 1,
+        }}
+      >
+        <i className={`bi ${visible ? "bi-eye-slash" : "bi-eye"}`}></i>
+      </button>
+    </div>
+  );
+}
+
 export default function Settings() {
   const { user: currentUser, isGroupAdmin } = useAuth();
 
@@ -41,6 +94,10 @@ export default function Settings() {
 
   const [resetPassword, setResetPassword] = useState("");
   const [resettingPassword, setResettingPassword] = useState(false);
+
+  // Password visibility toggles (eye icon)
+  const [showPassword, setShowPassword] = useState(false);
+  const [showResetPassword, setShowResetPassword] = useState(false);
 
   const [userPage, setUserPage] = useState(1);
   const [userCount, setUserCount] = useState(0);
@@ -164,6 +221,11 @@ export default function Settings() {
     setUserRoleFilter("");
   };
 
+  const resetPasswordVisibility = () => {
+    setShowPassword(false);
+    setShowResetPassword(false);
+  };
+
   const handleCreateUser = async (e) => {
     e.preventDefault();
     if (!editingUser && (!userForm.username || !userForm.password || !userForm.role)) {
@@ -197,6 +259,7 @@ export default function Settings() {
       setUserForm({ username: "", email: "", first_name: "", last_name: "", role: "", phone: "", password: "", branch: "" });
       setEditingUser(null);
       setResetPassword("");
+      resetPasswordVisibility();
       loadUsers(userPage);
     } catch (err) {
       toast.error(err.message || "Failed to save user");
@@ -216,6 +279,7 @@ export default function Settings() {
       await resetUserPassword(editingUser.id, resetPassword);
       toast.success("Password reset successfully");
       setResetPassword("");
+      setShowResetPassword(false);
     } catch (err) {
       toast.error(err.message || "Failed to reset password");
     } finally {
@@ -280,6 +344,7 @@ export default function Settings() {
 
   const openUserModal = (user = null) => {
     setResetPassword("");
+    resetPasswordVisibility();
     if (user) {
       setEditingUser(user);
       setUserForm({
@@ -629,6 +694,7 @@ export default function Settings() {
           setShowUserModal(false);
           setEditingUser(null);
           setResetPassword("");
+          resetPasswordVisibility();
           setUserForm({ username: "", email: "", first_name: "", last_name: "", role: "", phone: "", password: "", branch: "" });
         }}
         title={editingUser ? "Edit User" : "Add User"}
@@ -638,7 +704,10 @@ export default function Settings() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setShowUserModal(false)}
+              onClick={() => {
+                setShowUserModal(false);
+                resetPasswordVisibility();
+              }}
               disabled={submitting}
             >
               Cancel
@@ -783,13 +852,13 @@ export default function Settings() {
             <label className="field-label" htmlFor="user_password">
               Password <span className="required">*</span>
             </label>
-            <input
+            <PasswordInput
               id="user_password"
-              type="password"
-              className="input"
               placeholder="Password"
               value={userForm.password}
               onChange={(e) => setUserForm((prev) => ({ ...prev, password: e.target.value }))}
+              visible={showPassword}
+              onToggle={() => setShowPassword((v) => !v)}
             />
           </div>
         ) : (
@@ -798,13 +867,13 @@ export default function Settings() {
               Reset Password
             </label>
             <div className="flex gap-2">
-              <input
+              <PasswordInput
                 id="reset_password"
-                type="password"
-                className="input"
                 placeholder="New password (leave blank to skip)"
                 value={resetPassword}
                 onChange={(e) => setResetPassword(e.target.value)}
+                visible={showResetPassword}
+                onToggle={() => setShowResetPassword((v) => !v)}
                 style={{ flex: 1 }}
               />
               <button
