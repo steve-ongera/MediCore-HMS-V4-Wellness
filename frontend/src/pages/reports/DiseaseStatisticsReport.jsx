@@ -2,32 +2,22 @@ import { useEffect, useState } from "react";
 import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid } from "recharts";
 import { getReports } from "../../services/api";
 import { exportTableToExcel, exportTableToPDF } from "../../utils/reportExport";
+import DiseaseDailyMatrix from "./DiseaseDailyMatrix";
 
 const COLORS = ["#2962FF", "#00C48C", "#FFAB00", "#FF5252", "#7C4DFF", "#00BCD4", "#FF7043", "#26A69A"];
 
 export default function DiseaseStatisticsReport() {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [dateFrom, setDateFrom] = useState(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
   const [dateTo, setDateTo] = useState(new Date().toISOString().slice(0, 10));
 
   useEffect(() => {
-    load();
+    getReports("disease_statistics", { date_from: dateFrom, date_to: dateTo })
+      .then(setData)
+      .catch((err) => console.error(err));
   }, [dateFrom, dateTo]);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const result = await getReports("disease_statistics", { date_from: dateFrom, date_to: dateTo });
-      setData(result);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  if (loading || !data) {
+  if (!data) {
     return (
       <div className="loading-screen">
         <div className="spinner spinner-lg"></div>
@@ -54,6 +44,11 @@ export default function DiseaseStatisticsReport() {
             <i className="bi bi-file-earmark-pdf  me-1"></i> PDF
           </button>
         </div>
+      </div>
+
+      {/* Daily tally: ICD-10 codes down the side, days of the month across */}
+      <div style={{ marginBottom: "var(--space-6)" }}>
+        <DiseaseDailyMatrix />
       </div>
 
       <div className="stat-grid" style={{ marginBottom: "var(--space-6)" }}>
